@@ -201,7 +201,7 @@ However, please feel free to try enabling the built-in intents first - it may ju
 
 #### Via HACS, officially [WIP]
 
-> ⚠️ `custom-intents` is not yet in the official HACS repos. I will add this section once it's in.
+> ⚠️ `closest-intent` is not yet in the official HACS repos. I will add this section once it's in.
 
 #### Via HACS, custom repository
 
