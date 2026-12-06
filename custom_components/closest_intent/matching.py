@@ -382,6 +382,29 @@ _WILDCARD_FULL_CREDIT_WORDS = 8
 _UNCOVERED_WORD_PENALTY = 15
 
 
+def _after_cut_word(text: str, start: int) -> str:
+    """``text[start:]`` without the rest of a word ``start`` cuts: it belongs to the fixed
+    part before, however badly misheard."""
+    while not _is_word_boundary_start(text, start) and not _is_word_boundary_end(text, start):
+        start += 1
+    return text[start:]
+
+
+def _whole_word_end(user: str, pos: int, next_head: str) -> int:
+    """End of the slot value that the fixed word ``next_head`` cuts at ``pos``: the end of
+    the cut word, unless ``next_head`` is the head of a compound whose modifier is the value."""
+    if _is_word_boundary_start(user, pos) or _is_word_boundary_end(user, pos):
+        return pos
+    word_start = pos
+    while not _is_word_boundary_start(user, word_start):
+        word_start -= 1
+    if _split_compound(user, word_start, next_head) == pos:
+        return pos
+    while not _is_word_boundary_end(user, pos):
+        pos += 1
+    return pos
+
+
 def _uncovered_texts(
     parts: list[str], aligned: list[tuple[int, int, int, int]], user_norm: str
 ) -> list[str]:
@@ -393,7 +416,7 @@ def _uncovered_texts(
     if parts[0].strip() and aligned[0][0] == 0:
         texts.append(user_norm[: aligned[0][1]])
     if parts[-1].strip() and aligned[-1][0] == len(parts) - 1:
-        texts.append(user_norm[aligned[-1][2] :])
+        texts.append(_after_cut_word(user_norm, aligned[-1][2]))
     return texts
 
 
@@ -939,12 +962,16 @@ def _slot_spans(
             slot_end = next_span[0] if next_span else len(user)
         else:
             slot_end = len(user)
-        if next_norm and not user[end_pos:slot_end].strip():
-            slot_end = _split_compound(user, slot_end, next_norm.split()[0])
+        next_head = next_norm.split()[0] if next_norm else ""
+        if next_head and not user[end_pos:slot_end].strip():
+            slot_end = _split_compound(user, slot_end, next_head)
+            value_end = slot_end
+        else:
+            value_end = _whole_word_end(user, slot_end, next_head)
 
         names: list[str | None] = [candidate.slot_names[k] for k in run]
-        run_words = _words_between(user, words, end_pos, slot_end)
-        for start, end in _split_run(user[end_pos:slot_end], run_words, names, resolver):
+        run_words = _words_between(user, words, end_pos, value_end)
+        for start, end in _split_run(user[end_pos:value_end], run_words, names, resolver):
             spans.append(_original_span(user_text, offsets, end_pos + start, end_pos + end))
         cursor = slot_end
 
