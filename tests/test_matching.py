@@ -628,6 +628,21 @@ def test_resolver_resolves_typo_to_closest() -> None:
     assert r.resolve_slot("wohnzma", "area") == "Wohnzimmer"
 
 
+def test_resolver_ignores_diacritics() -> None:
+    # STT writes names without their accents; the library has them.
+    artists = ["Anton Bruckner", "Antonín Dvořák", "Zeke Alton"]
+    r = Resolver(slot_values={"artist": artists}, slot_resolution_threshold=50)
+    assert r.resolve_slot("Antonin Dvorak", "artist") == "Antonín Dvořák"
+    assert r.resolve_slot("Antonin De Roaque", "artist") == "Antonín Dvořák"
+    c = Candidate(
+        intent="Musik",
+        pattern_idx=0,
+        text=f"musik von {SLOT_WILDCARD}",
+        slot_names=["artist"],
+    )
+    assert score("Musik von Antonin Dvorak", c.text, r, c.slot_names) == 100
+
+
 def test_resolver_returns_raw_when_no_close_match() -> None:
     r = Resolver(slot_values={"area": ["Wohnzimmer", "Küche", "Büro"]})
     assert r.resolve_slot("garage", "area") == "garage"

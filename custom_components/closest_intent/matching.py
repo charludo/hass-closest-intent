@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -31,6 +32,15 @@ _RULE_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)>")
 # Innermost groups only: splitting a group that holds another one would cut at the inner ``|``.
 _ALT_RE = re.compile(r"\(([^()\[\]]+)\)")
 _OPT_RE = re.compile(r"\[([^()\[\]]+)\]")
+
+
+def _fold_diacritics(s: str) -> str:
+    """STT writes "Dvorak" for the library's "Dvořák", which costs the right value a third
+    of its score."""
+    if s.isascii():
+        return s
+    return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
+
 
 _RATIO_CACHE_SIZE = 4096
 
@@ -56,7 +66,7 @@ class Resolver:
     ) -> list[str]:
         cached = cache.get(list_name)
         if cached is None:
-            cached = [normalise(v) for v in self.slot_values[list_name]]
+            cached = [_fold_diacritics(normalise(v)) for v in self.slot_values[list_name]]
             cache[list_name] = cached
         return cached
 
@@ -67,7 +77,8 @@ class Resolver:
         ratio = self._ratio_cache.get(key)
         if ratio is None:
             values = self._cached_values(self._scoring_values, list_name, _normalise)
-            ratio = int(process.extractOne(slot_text, values, scorer=fuzz.ratio)[1])
+            hit = process.extractOne(_fold_diacritics(slot_text), values, scorer=fuzz.ratio)
+            ratio = int(hit[1])
             if len(self._ratio_cache) >= _RATIO_CACHE_SIZE:
                 self._ratio_cache.clear()
             self._ratio_cache[key] = ratio
@@ -120,7 +131,7 @@ class Resolver:
         if not values:
             return captured
 
-        captured_norm = captured.strip().lower()
+        captured_norm = _fold_diacritics(captured.strip().lower())
         lowered = self._cached_values(self._resolution_values, list_name, str.lower)
         for v, low in zip(values, lowered, strict=True):
             if low == captured_norm:
