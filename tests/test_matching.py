@@ -326,7 +326,7 @@ def test_find_best_keeps_slotted_intent_when_clearly_higher() -> None:
 
 
 def test_find_best_prefers_candidate_filling_all_slots() -> None:
-    # "nudeltimer" scores against "{x} timer löschen", but extraction snaps to the word start
+    # "ytimer" scores against "{x} timer löschen", but "y" is too short to split off
     leaves_empty = Candidate(
         intent="Named",
         pattern_idx=0,
@@ -336,9 +336,9 @@ def test_find_best_prefers_candidate_filling_all_slots() -> None:
     fills_all = Candidate(
         intent="Named", pattern_idx=1, text=f"{SLOT_WILDCARD} löschen", slot_names=["label"]
     )
-    assert extract_slots("nudeltimer löschen", leaves_empty) == [""]
+    assert extract_slots("ytimer löschen", leaves_empty) == [""]
     for cands in ([leaves_empty, fills_all], [fills_all, leaves_empty]):
-        res = find_best("nudeltimer löschen", cands, Resolver(match_threshold=70))
+        res = find_best("ytimer löschen", cands, Resolver(match_threshold=70))
         assert res is not None
         assert res[0].pattern_idx == 1
 
@@ -454,6 +454,30 @@ def test_extract_slots_word_boundary_alignment() -> None:
     )
     assert extract_slots("salami auf die einkaufsliste", cand2) == ["salami"]
     assert extract_slots("vollmilch auf die einkaufsliste", cand2) == ["vollmilch"]
+
+
+def test_extract_slots_splits_compound_before_fixed_head() -> None:
+    """A slot right before a fixed word may be the first half of a compound
+    ("nudeltimer" for "{name} timer"); without the split it captures nothing."""
+    timer = Candidate(
+        intent="X", pattern_idx=0, text=f"{SLOT_WILDCARD} timer löschen", slot_names=["name"]
+    )
+    assert extract_slots("nudeltimer löschen", timer) == ["nudel"]
+    assert extract_slots("nudel timer löschen", timer) == ["nudel"]
+    lamp = Candidate(
+        intent="X", pattern_idx=0, text=f"{SLOT_WILDCARD} lampe an", slot_names=["room"]
+    )
+    assert extract_slots("küchenlampe an", lamp) == ["küchen"]
+
+
+def test_extract_slots_does_not_split_whole_words_or_short_modifiers() -> None:
+    """Only real compounds: the fixed word on its own leaves the slot empty,
+    and so does a modifier too short to be one."""
+    cand = Candidate(
+        intent="X", pattern_idx=0, text=f"{SLOT_WILDCARD} timer löschen", slot_names=["name"]
+    )
+    assert extract_slots("timer löschen", cand) == [""]
+    assert extract_slots("ytimer löschen", cand) == [""]
 
 
 def test_extract_slots_two_slots() -> None:
