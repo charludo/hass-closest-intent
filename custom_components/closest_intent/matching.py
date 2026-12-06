@@ -12,6 +12,7 @@ and captured slot text gets fuzz-resolved against the slot list
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import unicodedata
@@ -276,23 +277,61 @@ def expand_pattern(
     return out
 
 
-_MATCH_PUNCT_RE = re.compile(r"[^\w\s\x00]", re.UNICODE)
-
-
 def _normalise(s: str) -> str:
     """Lowercase, replace punctuation with spaces, collapse whitespace."""
-    return _normalise_for_capture(s).lower()
+    return _normalise_with_offsets(s)[0]
 
 
 def _collapse_spaces(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _normalise_for_capture(s: str) -> str:
-    """Replace punctuation with spaces, collapse whitespace."""
-    s = _MATCH_PUNCT_RE.sub(" ", s)
-    s = _collapse_spaces(s)
-    return s
+_WORD_RE = re.compile(r"[\w\x00]+")
+
+
+# Every candidate's score normalises the same user text again.
+@functools.lru_cache(maxsize=1024)
+def _normalise_with_offsets(s: str) -> tuple[str, tuple[int, ...]]:
+    """``_normalise(s)``, and for each of its characters the index in ``s`` it
+    comes from: slot values are cut from ``s`` itself, as matching normalises
+    away what reads them downstream ("8:30", "3,5", "3.11.")."""
+    out: list[str] = []
+    offsets: list[int] = []
+    for m in _WORD_RE.finditer(s):
+        if out:
+            out.append(" ")
+            offsets.append(offsets[-1] + 1)
+        word = m.group()
+        lowered = word.lower()
+        if len(lowered) == len(word):
+            out.append(lowered)
+            offsets.extend(range(m.start(), m.end()))
+            continue
+        for i, c in enumerate(word, m.start()):
+            out.append(c.lower())
+            offsets.extend([i] * len(c.lower()))
+    return "".join(out), tuple(offsets)
+
+
+def _original_span(
+    s: str, norm: str, offsets: tuple[int, ...], start: int, end: int
+) -> tuple[int, int]:
+    """``norm[start:end]`` without its outer spaces, as a span of ``s``: with
+    the combining marks that end its last letter ("café" decomposed) and the
+    dot that ends a dotted number ("am 3.11.")."""
+    while start < end and norm[start] == " ":
+        start += 1
+    while end > start and norm[end - 1] == " ":
+        end -= 1
+    if start == end:
+        pos = offsets[start] if start < len(offsets) else len(s)
+        return pos, pos
+    first, last = offsets[start], offsets[end - 1] + 1
+    while last < len(s) and unicodedata.combining(s[last]):
+        last += 1
+    if s[last : last + 1] == "." and _ENDS_IN_NUMBER_RE.search(s[:last]):
+        last += 1
+    return first, last
 
 
 def _normalise_keepcase(s: str) -> str:
@@ -577,30 +616,20 @@ def leading_parts(text: str) -> list[str]:
     return [" ".join(sentences[:k]) for k in range(len(sentences) - 1, 0, -1)]
 
 
-def _sentence_end_offsets(sentences: list[str]) -> list[int]:
-    """Where each sentence but the last ends in the normalised text."""
+def _sentence_end_offsets(user_text: str, sentences: list[str]) -> list[int]:
+    """Where each sentence but the last ends in ``user_text``."""
     offsets: list[int] = []
     pos = 0
     for sentence in sentences[:-1]:
-        pos += len(_normalise_for_capture(sentence))
+        pos = user_text.index(sentence, pos) + len(sentence)
         offsets.append(pos)
-        pos += 1
     return offsets
 
 
 def _slot_spans_sentence_end(user_text: str, sentences: list[str], candidate: Candidate) -> bool:
-    ends = _sentence_end_offsets(sentences)
-    user = _normalise_for_capture(user_text)
-    cursor = 0
-    for value in extract_slots(user_text, candidate) or []:
-        start = user.find(value, cursor) if value else -1
-        if start < 0:
-            continue
-        end = start + len(value)
-        cursor = end
-        if any(start < e < end for e in ends):
-            return True
-    return False
+    ends = _sentence_end_offsets(user_text, sentences)
+    spans = _slot_spans(user_text, candidate) or []
+    return any(start < e < end for start, end in spans for e in ends)
 
 
 def candidate_score(user_text: str, candidate: Candidate, resolver: Resolver) -> int:
@@ -759,6 +788,14 @@ def extract_slots(user_text: str, candidate: Candidate) -> list[str] | None:
     Returns captured segments in left-to-right slot order, or ``None`` if
     alignment fails.
     """
+    spans = _slot_spans(user_text, candidate)
+    if spans is None:
+        return None
+    return [user_text[start:end] for start, end in spans]
+
+
+def _slot_spans(user_text: str, candidate: Candidate) -> list[tuple[int, int]] | None:
+    """Where ``extract_slots`` cuts each slot value from ``user_text``."""
     if not candidate.has_slots:
         return []
 
@@ -766,14 +803,9 @@ def extract_slots(user_text: str, candidate: Candidate) -> list[str] | None:
     if len(parts) - 1 != len(candidate.slot_names):
         return None
 
-    # Try to align on case-preserving display string.
-    # In the rare case where lower/upper case have different amount of utf8 chars
-    # (e.g. Turkish ``İ``) fall back to the lowercased capture for that slot.
-    user_display = _normalise_for_capture(user_text)
-    user = user_display.lower()
-    indices_aligned = len(user) == len(user_display)
+    user, offsets = _normalise_with_offsets(user_text)
     cursor = 0
-    captured: list[str] = []
+    spans: list[tuple[int, int]] = []
 
     for i, prefix in enumerate(parts[:-1]):
         prefix_norm = " ".join(prefix.split())
@@ -791,11 +823,10 @@ def extract_slots(user_text: str, candidate: Candidate) -> list[str] | None:
         if next_norm and not user[end_pos:slot_end].strip():
             slot_end = _split_compound(user, slot_end, next_norm.split()[0])
 
-        source = user_display if indices_aligned else user
-        captured.append(source[end_pos:slot_end].strip())
+        spans.append(_original_span(user_text, user, offsets, end_pos, slot_end))
         cursor = slot_end
 
-    return captured
+    return spans
 
 
 _COMPOUND_MIN_HEAD = 4
