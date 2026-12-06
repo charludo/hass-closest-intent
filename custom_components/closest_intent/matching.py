@@ -420,6 +420,17 @@ def _uncovered_texts(
     return texts
 
 
+def _clipped_start_end(seg: str, user_norm: str) -> int | None:
+    """End of ``seg`` in ``user_norm`` when the text starts with its words but the first, as
+    when the recording began late. Only that one: with more missing, any pattern's tail
+    would fire on the end of a sentence. The rest must be exact words, not look-alikes
+    ("in the" is not "on the"), and more than one, or a single common word would do."""
+    rest = seg.partition(" ")[2]
+    if " " in rest and user_norm.startswith(rest) and _is_word_boundary_end(user_norm, len(rest)):
+        return len(rest)
+    return None
+
+
 def _align_parts(parts: list[str], user_norm: str) -> list[tuple[int, int, int, int]]:
     """Where the fixed parts sit in the user text, left to right:
     ``(part_index, dest_start, dest_end, score)`` for each one found."""
@@ -438,9 +449,14 @@ def _align_parts(parts: list[str], user_norm: str) -> list[tuple[int, int, int, 
             continue
         ds = cursor + a.dest_start
         de = cursor + a.dest_end
+        align_score = int(a.score)
         # reject alignments where most of the needle isn't present in user text
         if (de - ds) < _DEST_COVERAGE_MIN_RATIO * len(seg):
-            continue
+            clipped_end = _clipped_start_end(seg, user_norm) if i == 0 else None
+            if clipped_end is None:
+                continue
+            ds, de = 0, clipped_end
+            align_score = int(fuzz.ratio(seg, user_norm[:de]))
         need_wb_start = i < last_part
         need_wb_end = i > 0
         mid_word = (need_wb_start and not _is_word_boundary_start(user_norm, ds)) or (
@@ -455,7 +471,7 @@ def _align_parts(parts: list[str], user_norm: str) -> list[tuple[int, int, int, 
                     break
             else:
                 continue
-        aligned.append((i, ds, de, int(a.score)))
+        aligned.append((i, ds, de, align_score))
         cursor = de
     return aligned
 

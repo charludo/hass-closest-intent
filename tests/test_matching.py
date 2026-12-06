@@ -1040,3 +1040,23 @@ def test_find_best_keeps_a_captured_name_over_a_slightly_closer_pattern() -> Non
         for cands in ([named, plain], [plain, named]):
             best = find_best(text, cands, resolver)
             assert best is not None and best[0] is named, text
+
+
+def test_score_leading_fixed_part_may_lack_its_first_word() -> None:
+    """The recording started late: "on the kitchen light" is "turn on the {name}" minus "turn"."""
+    cand = f"turn on the {SLOT_WILDCARD}"
+    assert score("on the kitchen light", cand) >= 70
+    assert score("the kitchen light", cand) < 70
+    assert score("to the kitchen", cand) < 70
+    assert score("in the living room", cand) < 70
+
+
+def test_find_best_clipped_command_beats_a_pattern_around_a_stray_word() -> None:
+    on = Candidate(
+        intent="On", pattern_idx=0, text=f"turn on the {SLOT_WILDCARD}", slot_names=["name"]
+    )
+    around = Candidate(
+        intent="Around", pattern_idx=0, text=f"the {SLOT_WILDCARD} on", slot_names=["name"]
+    )
+    best = find_best("on the kitchen light", [around, on], Resolver(match_threshold=70))
+    assert best is not None and best[0] is on
