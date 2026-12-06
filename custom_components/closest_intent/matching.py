@@ -284,16 +284,20 @@ def _normalise(s: str) -> str:
     return _normalise_for_capture(s).lower()
 
 
+def _collapse_spaces(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def _normalise_for_capture(s: str) -> str:
     """Replace punctuation with spaces, collapse whitespace."""
     s = _MATCH_PUNCT_RE.sub(" ", s)
-    s = re.sub(r"\s+", " ", s).strip()
+    s = _collapse_spaces(s)
     return s
 
 
 def _normalise_keepcase(s: str) -> str:
     """Used for the candidate's ``display_text``, passed on to hassil."""
-    s = re.sub(r"\s+", " ", s).strip()
+    s = _collapse_spaces(s)
     s = s.rstrip("?.!,;:")
     return s
 
@@ -314,7 +318,7 @@ def score(
     Two regimes, picked by whether the candidate contains slot positions.
     """
     user_norm = _normalise(user_text)
-    cand_stripped = re.sub(r"\s+", " ", candidate_text.replace(SLOT_WILDCARD, " ")).strip()
+    cand_stripped = _collapse_spaces(candidate_text.replace(SLOT_WILDCARD, " "))
 
     if SLOT_WILDCARD in candidate_text:
         if not cand_stripped:
@@ -478,6 +482,8 @@ def _dropped_word_count(candidate: Candidate, user_norm: str) -> int:
 
 _FIND_BEST_TIEBREAK_BAND = 15
 _TOKEN_PRESENCE_MIN_RATIO = 60
+# A captured slot value this close to a list value is that value (a typo, not another word).
+_KNOWN_VALUE_MIN_RATIO = 90
 
 
 def _absent_fixed_token_count(cand_text: str, user_tokens: list[str]) -> int:
@@ -514,6 +520,27 @@ def _tokens_outside_slots(user_tokens: list[str], captured: list[str] | None) ->
     return remaining
 
 
+def _known_words(candidate: Candidate, captured: list[str] | None, resolver: Resolver) -> str:
+    """The candidate's fixed words with each slot replaced by its captured value, when every
+    slot holds a value of its list: "schalte das pflanzlicht an" is "schalte das {geraet} an",
+    not "schalte das licht an". A value that merely resolves to a list value ("musik" to the
+    track "Wassermusik") doesn't count, and neither does a partly filled candidate: it would
+    shift the comparison unevenly between candidates."""
+    parts = candidate.text.split(SLOT_WILDCARD)
+    values = [_normalise(value) for value in captured or []]
+    all_known = len(values) == len(candidate.slot_names) == len(parts) - 1 and all(
+        (ratio := resolver.best_value_ratio(name, value)) is not None
+        and ratio >= _KNOWN_VALUE_MIN_RATIO
+        for name, value in zip(candidate.slot_names, values, strict=True)
+    )
+    if not all_known:
+        return _collapse_spaces(" ".join(parts))
+    return _collapse_spaces(
+        parts[0]
+        + "".join(f" {value} {rest}" for value, rest in zip(values, parts[1:], strict=True))
+    )
+
+
 def find_best(
     user_text: str, candidates: Iterable[Candidate], resolver: Resolver
 ) -> tuple[Candidate, int] | None:
@@ -539,8 +566,8 @@ def find_best(
     def _key(cs: tuple[Candidate, int]) -> tuple[int, int, int, int, int, int]:
         captured = extract_slots(user_text, cs[0]) if cs[0].has_slots else []
         absent = _absent_fixed_token_count(cs[0].text, _tokens_outside_slots(user_tokens, captured))
-        fixed = re.sub(r"\s+", " ", cs[0].text.replace(SLOT_WILDCARD, " ")).strip()
-        ts = int(fuzz.token_sort_ratio(user_norm, fixed))
+        fixed = _collapse_spaces(cs[0].text.replace(SLOT_WILDCARD, " "))
+        ts = int(fuzz.token_sort_ratio(user_norm, _known_words(cs[0], captured, resolver)))
         dropped = _dropped_word_count(cs[0], user_norm)
         return (absent, _empty_slot_count(cs[0], captured), dropped, -ts, -cs[1], -len(fixed))
 

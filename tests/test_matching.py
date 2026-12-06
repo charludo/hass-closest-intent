@@ -221,6 +221,50 @@ def test_find_best_device_name_containing_the_anchor() -> None:
     assert best is not None and best[0].intent == "LichtAn"
 
 
+def test_find_best_list_slot_value_counts_like_fixed_words() -> None:
+    """In the tie band, a slot filled with a known list value explains its words like a fixed part
+    does: "Schalte das Pflanzlicht an" is the device, not "Schalte das Licht an"."""
+    r = Resolver(slot_values={"geraet": ["Pflanzlicht", "Strahler"]})
+    cands = [
+        Candidate(
+            intent="DeviceTurnOn",
+            pattern_idx=0,
+            text=f"schalte das {SLOT_WILDCARD} an",
+            slot_names=["geraet"],
+        ),
+        Candidate(intent="LichtAn", pattern_idx=0, text="schalte das licht an"),
+    ]
+    best = find_best("schalte das pflanzlicht an", cands, r)
+    assert best is not None and best[0].intent == "DeviceTurnOn"
+    best = find_best("schalte das licht an", cands, r)
+    assert best is not None and best[0].intent == "LichtAn"
+
+
+def test_find_best_loosely_resolved_slot_value_is_not_known() -> None:
+    """ "musik" merely resolves to the track "Wassermusik", so "spiele musik von borodin" stays the
+    artist intent."""
+    r = Resolver(
+        slot_values={"mass_artist": ["Alexander Borodin"], "mass_track": ["Wassermusik"]},
+        slot_resolution_threshold=50,
+    )
+    cands = [
+        Candidate(
+            intent="Artist",
+            pattern_idx=0,
+            text=f"spiele musik von {SLOT_WILDCARD}",
+            slot_names=["mass_artist"],
+        ),
+        Candidate(
+            intent="SongByArtist",
+            pattern_idx=0,
+            text=f"spiele {SLOT_WILDCARD} von {SLOT_WILDCARD}",
+            slot_names=["mass_track", "mass_artist"],
+        ),
+    ]
+    best = find_best("spiele musik von borodin", cands, r)
+    assert best is not None and best[0].intent == "Artist"
+
+
 def test_extract_slots_device_name_containing_the_anchor() -> None:
     cand = Candidate(intent="On", pattern_idx=0, text=f"{SLOT_WILDCARD} an", slot_names=["geraet"])
     assert extract_slots("pflanzlicht an", cand) == ["pflanzlicht"]
