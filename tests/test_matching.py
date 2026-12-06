@@ -20,6 +20,7 @@ from matching import (  # type: ignore  # noqa: E402
     expand_pattern,
     extract_slots,
     find_best,
+    leading_parts,
     score,
     split_sentences,
 )
@@ -767,6 +768,11 @@ def test_build_canonical_keeps_raw_when_resolver_finds_nothing() -> None:
 def test_split_sentences_cuts_only_before_a_space() -> None:
     assert split_sentences("Aus. Alexa aus.") == ["Aus.", "Alexa aus."]
     assert split_sentences("Um 7.30 Uhr wecken") == ["Um 7.30 Uhr wecken"]
+
+
+def test_leading_parts_longest_first_without_whole() -> None:
+    assert leading_parts("Eins. Zwei? Drei!") == ["Eins. Zwei?", "Eins."]
+    assert leading_parts("Eins.") == []
 
 
 def _slotted(intent: str, pattern: str) -> Candidate:

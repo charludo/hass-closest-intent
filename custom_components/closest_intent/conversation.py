@@ -52,6 +52,7 @@ try:
         expand_pattern,
         extract_slots,
         find_best,
+        leading_parts,
     )
 except ImportError:  # pragma: no cover
     from const import (  # type: ignore
@@ -87,6 +88,7 @@ except ImportError:  # pragma: no cover
         expand_pattern,
         extract_slots,
         find_best,
+        leading_parts,
     )
 
 _LOGGER = logging.getLogger(__name__)
@@ -656,9 +658,10 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             resolver, user_candidates, builtin_candidates = Resolver(), [], []
 
         forwarded_text = user_input.text
+        matched_text = user_input.text
         t0 = time.perf_counter()
         try:
-            detail, _ = self._match_in_pools(
+            detail, _, matched_text = self._match_in_pools(
                 user_input.text, resolver, user_candidates, builtin_candidates
             )
         except Exception:  # pragma: no cover
@@ -678,7 +681,9 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             forwarded_text = canonical
             _LOGGER.info(
                 "match: %r -> %s (score=%d, captured=%s) [%.1fms], forwarding %r to hassil",
-                user_input.text,
+                user_input.text
+                if matched_text == user_input.text
+                else f"{matched_text} [of {user_input.text}]",
                 candidate.intent,
                 score_value,
                 captured,
@@ -766,17 +771,36 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         resolver: Resolver,
         user_candidates: list[Candidate],
         builtin_candidates: list[Candidate],
-    ) -> tuple[tuple[Candidate, list[str], int, str] | None, str | None]:
-        """Match against user + builtin pools as one. Records ``pool_used`` for diagnostics."""
+    ) -> tuple[tuple[Candidate, list[str], int, str] | None, str | None, str]:
+        """Match against user + builtin pools as one. Returns the match, the
+        pool it came from (for diagnostics) and the part of ``text`` matched."""
         combined = user_candidates + builtin_candidates
         if not combined:
-            return None, None
-        detail = self._match(text, resolver, combined)
+            return None, None, text
+        detail, matched_text = self._match_preferring_leading(text, resolver, combined)
         if detail is None:
-            return None, None
+            return None, None, text
         winner = detail[0]
         in_user_pool = any(c is winner for c in user_candidates)
-        return detail, "user" if in_user_pool else "builtin"
+        return detail, "user" if in_user_pool else "builtin", matched_text
+
+    def _match_preferring_leading(
+        self,
+        text: str,
+        resolver: Resolver,
+        candidates: list[Candidate],
+    ) -> tuple[tuple[Candidate, list[str], int, str] | None, str]:
+        """The whole of ``text``, unless its first sentences alone match better
+        and clearly: halfway from the threshold to 100. Speech that follows a
+        command (a TV, the assistant's own reply) then doesn't decide it,
+        while a short fragment of background talk still needs a high score."""
+        best, best_text = self._match(text, resolver, candidates), text
+        bar = self._threshold + (100 - self._threshold) / 2
+        for part in leading_parts(text):
+            detail = self._match(part, resolver, candidates)
+            if detail is not None and detail[2] >= bar and detail[2] > (best[2] if best else 0):
+                best, best_text = detail, part
+        return best, best_text
 
     def _best_extractable_sibling(
         self,
@@ -932,7 +956,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
                 _LOGGER.exception("parse[%s]: builtin override build failed", language)
 
         t0 = time.perf_counter()
-        detail, pool_used = self._match_in_pools(
+        detail, pool_used, matched_text = self._match_in_pools(
             sentence, resolver, user_candidates, builtin_candidates
         )
         match_ms = (time.perf_counter() - t0) * 1000.0
@@ -1012,6 +1036,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
                 "language": language,
                 "input": sentence,
                 "matched": True,
+                "matched_text": matched_text,
                 "intent": candidate.intent,
                 "score": score_value,
                 "matched_pattern": candidate.text,
