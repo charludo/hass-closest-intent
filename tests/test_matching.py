@@ -793,6 +793,24 @@ def test_split_sentences_keeps_ordinals() -> None:
     assert split_sentences("Spiel B2. Danke.") == ["Spiel B2.", "Danke."]
 
 
+def test_split_sentences_keeps_dotted_dates() -> None:
+    assert split_sentences("Erinnere mich am 3.11. an die Steuer") == [
+        "Erinnere mich am 3.11. an die Steuer"
+    ]
+    assert split_sentences("Termin am 03.11.2026. Dann Zahnarzt") == [
+        "Termin am 03.11.2026. Dann Zahnarzt"
+    ]
+    assert split_sentences("Um 7.30. Danke.") == ["Um 7.30. Danke."]
+    assert split_sentences("Version 1.2b. Danke.") == ["Version 1.2b.", "Danke."]
+
+
+def test_slot_holding_a_dotted_date_costs_nothing() -> None:
+    r = Resolver()
+    c = _slotted("Erinnerung", "erinnere mich {text}")
+    text = "Erinnere mich am 3.11. an die Steuer"
+    assert candidate_score(text, c, r) == 100
+
+
 def test_leading_parts_longest_first_without_whole() -> None:
     assert leading_parts("Eins. Zwei? Drei!") == ["Eins. Zwei?", "Eins."]
     assert leading_parts("Eins.") == []
