@@ -199,18 +199,15 @@ However, please feel free to try enabling the built-in intents first - it may ju
 
 ### 📦 Installation
 
-#### Via HACS, officially [WIP]
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=charludo&repository=hass-closest-intent&category=integration)
 
-> ⚠️ `closest-intent` is not yet in the official HACS repos. I will add this section once it's in.
+Installing from the Marketplace requires HomeAssistant 2026.11 or newer.
 
-#### Via HACS, custom repository
-
-1. Open HACS, click the three-dot menu (top right) -> **Custom repositories**.
-1. Paste `https://github.com/charludo/hass-closest-intent`, set **Type** to *Integration*, click **Add**.
-1. Find **Closest Intent** in the HACS list, click **Download**.
+1. Go to **Settings** -> **Marketplace** and select **Add from link** (top right).
+1. Enter `charludo/hass-closest-intent` and select **Add**. If asked, connect HomeAssistant to GitHub first.
+1. Open **Closest Intent** and install it.
 1. Restart HomeAssistant.
-1. Search for **Closest Intent** in the HACS search bar, then install.
-1. Follow the config flow.
+1. Add the integration (see below).
 
 &#160;
 
