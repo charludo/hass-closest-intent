@@ -343,6 +343,29 @@ def test_find_best_prefers_candidate_filling_all_slots() -> None:
         assert res[0].pattern_idx == 1
 
 
+def test_find_best_does_not_count_a_slot_word_as_fixed_word() -> None:
+    """A fixed word matched only by a word the candidate's own slot takes is
+    absent: "wäsche" (in the slot) doesn't make "lösche erinnerung an {x}"
+    complete, so the fully matching "erinnerung {x}" wins."""
+    create = Candidate(
+        intent="Create", pattern_idx=0, text=f"erinnerung {SLOT_WILDCARD}", slot_names=["text"]
+    )
+    delete = Candidate(
+        intent="Delete",
+        pattern_idx=0,
+        text=f"lösche erinnerung an {SLOT_WILDCARD}",
+        slot_names=["text"],
+    )
+    resolver = Resolver(match_threshold=70)
+    for cands in ([create, delete], [delete, create]):
+        res = find_best("erinnerung an die wäsche in 10 minuten", cands, resolver)
+        assert res is not None
+        assert res[0].intent == "Create"
+    res = find_best("lösche die erinnerung an die wäsche", [create, delete], resolver)
+    assert res is not None
+    assert res[0].intent == "Delete"
+
+
 def test_find_best_picks_highest() -> None:
     cands = [
         Candidate(intent="A", pattern_idx=0, text="schalte das licht an"),

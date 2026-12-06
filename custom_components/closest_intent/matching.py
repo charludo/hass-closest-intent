@@ -442,13 +442,21 @@ def _absent_fixed_token_count(cand_text: str, user_tokens: list[str]) -> int:
     return absent
 
 
-def _empty_slot_count(user_text: str, candidate: Candidate) -> int:
-    if not candidate.has_slots:
-        return 0
-    captured = extract_slots(user_text, candidate)
+def _empty_slot_count(candidate: Candidate, captured: list[str] | None) -> int:
     if captured is None:
         return len(candidate.slot_names)
     return sum(1 for value in captured if not value.strip())
+
+
+def _tokens_outside_slots(user_tokens: list[str], captured: list[str] | None) -> list[str]:
+    """A slot's value must not double as a fixed word it merely resembles
+    ("wäsche" for "lösche")."""
+    remaining = list(user_tokens)
+    for value in captured or []:
+        for token in _normalise(value).split():
+            if token in remaining:
+                remaining.remove(token)
+    return remaining
 
 
 def find_best(
@@ -474,10 +482,11 @@ def find_best(
     user_tokens = user_norm.split()
 
     def _key(cs: tuple[Candidate, int]) -> tuple[int, int, int, int, int]:
-        absent = _absent_fixed_token_count(cs[0].text, user_tokens)
+        captured = extract_slots(user_text, cs[0]) if cs[0].has_slots else []
+        absent = _absent_fixed_token_count(cs[0].text, _tokens_outside_slots(user_tokens, captured))
         fixed = re.sub(r"\s+", " ", cs[0].text.replace(SLOT_WILDCARD, " ")).strip()
         ts = int(fuzz.token_sort_ratio(user_norm, fixed))
-        return (absent, _empty_slot_count(user_text, cs[0]), -ts, -cs[1], -len(fixed))
+        return (absent, _empty_slot_count(cs[0], captured), -ts, -cs[1], -len(fixed))
 
     contenders.sort(key=_key)
     return contenders[0]
