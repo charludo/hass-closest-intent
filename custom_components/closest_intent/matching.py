@@ -546,7 +546,8 @@ def _known_words(candidate: Candidate, captured: list[str] | None, resolver: Res
     )
 
 
-_SENTENCE_END_RE = re.compile(r"(?<=[.?!])\s+")
+_SENTENCE_END_RE = re.compile(r"[.?!]\s+")
+_ENDS_IN_NUMBER_RE = re.compile(r"(?:^|\s)\d+$")
 # A slot that takes text from both sides of a sentence end usually swallows
 # speech that followed the command ("wie lange noch? ich will dich jetzt
 # wecken." as an alarm named "wie lange noch ich will dich jetzt"). Costly,
@@ -555,8 +556,18 @@ _SENTENCE_SPANNING_SLOT_PENALTY = 20
 
 
 def split_sentences(text: str) -> list[str]:
-    """``text`` cut after each ``.``, ``?`` or ``!`` that a space follows."""
-    return [s for s in _SENTENCE_END_RE.split(text.strip()) if s]
+    """``text`` cut after each ``.``, ``?`` or ``!`` that a space follows,
+    except a ``.`` after a number: an ordinal ("am 21. Juni"), not an end."""
+    text = text.strip()
+    sentences: list[str] = []
+    start = 0
+    for end in _SENTENCE_END_RE.finditer(text):
+        if text[end.start()] == "." and _ENDS_IN_NUMBER_RE.search(text[start : end.start()]):
+            continue
+        sentences.append(text[start : end.start() + 1])
+        start = end.end()
+    sentences.append(text[start:])
+    return [s for s in sentences if s]
 
 
 def leading_parts(text: str) -> list[str]:
