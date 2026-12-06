@@ -566,14 +566,6 @@ def _slotted_score(
     n_segments = len(aligned) + len(missing_segments)
     fixed_mean = numerator // len(aligned) if aligned else 0
 
-    for text in _uncovered_texts(parts, aligned, user_norm):
-        words = len(text.split())
-        if words:
-            # A filler word ("okay, ...") costs little, half a sentence a lot.
-            weight = max(1, words // 2)
-            n_segments += weight
-            numerator += weight * max(0, 100 - _UNCOVERED_WORD_PENALTY * words)
-
     seen: set[tuple[int, int]] = set()
     wildcards = 0
     wildcard_words = 0
@@ -615,6 +607,16 @@ def _slotted_score(
 
     if n_segments <= 0:
         return 0
+
+    mean = numerator // n_segments
+    for text in _uncovered_texts(parts, aligned, user_norm):
+        words = len(text.split())
+        if words:
+            # A filler word ("okay, ...") costs little, half a sentence a lot.
+            # Capped at the mean so stray words never lift a weak match.
+            weight = max(1, words // 2)
+            n_segments += weight
+            numerator += weight * min(mean, max(0, 100 - _UNCOVERED_WORD_PENALTY * words))
     return min(100, numerator // n_segments)
 
 
