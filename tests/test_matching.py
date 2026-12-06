@@ -302,6 +302,17 @@ def test_score_wildcards_keep_credit_for_a_command() -> None:
     assert score("nudel timer auf acht minuten", cand) >= 90
 
 
+def test_score_wildcards_do_not_carry_a_poorly_matched_fixed_word() -> None:
+    """A wildcard is as good as the fixed words around it: TV chatter whose last
+    word merely sounds a bit like "Timer" is no timer."""
+    cand = f"{SLOT_WILDCARD} timer"
+    assert score("and that s it a zero gutter change", cand) < 70
+    assert score("ich habe zwei monate unterlieferung beratet", cand) < 70
+    assert score("zehn minuten timer", cand) >= 90
+    cand = f"erinnere mich {SLOT_WILDCARD}"
+    assert score("wenn sie mich fragen verhalten sie sich gegen viktor", cand) < 70
+
+
 def test_score_uncovered_text_costs_points() -> None:
     """User words outside a pattern that starts and ends with fixed text
     count against it; one filler word still passes."""
