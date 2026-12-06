@@ -959,3 +959,10 @@ def test_find_best_list_value_beside_a_wildcard_counts_like_fixed_words() -> Non
         assert best is not None and best[0] is days
         best = find_best("alarm tomorrow at 7", cands, resolver)
         assert best is not None and best[0] is plain
+
+
+def test_score_uncovered_text_never_lifts_a_weak_match() -> None:
+    cand = f"three {SLOT_WILDCARD}"
+    weak = score("thrae", cand)
+    assert weak < 70
+    assert score("zero thrae", cand) <= weak
