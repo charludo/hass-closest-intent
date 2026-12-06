@@ -55,6 +55,34 @@ def test_expand_optional_with_alternation_cap_zero() -> None:
     assert out[0][0] == "spiele musik"
 
 
+def test_expand_optional_containing_alternation() -> None:
+    pattern = "Starte die Tagesschau [in (hundert|100) Sekunden]"
+    texts = {t for (t, _, _) in expand_pattern(pattern, cap=16)}
+    assert texts == {
+        "starte die tagesschau",
+        "starte die tagesschau in hundert sekunden",
+        "starte die tagesschau in 100 sekunden",
+    }
+
+
+def test_expand_alternation_containing_optional_with_alternation() -> None:
+    texts = {t for (t, _, _) in expand_pattern("Spiele ([die] neue[sten|n]|alte) Musik", cap=16)}
+    assert texts == {
+        "spiele neue musik",
+        "spiele neuesten musik",
+        "spiele neuen musik",
+        "spiele die neue musik",
+        "spiele die neuesten musik",
+        "spiele die neuen musik",
+        "spiele alte musik",
+    }
+
+
+def test_expand_nested_cap_zero() -> None:
+    out = expand_pattern("Spiele ([die] neue[sten|n]|alte) Musik", cap=0)
+    assert [t for (t, _, _) in out] == ["spiele die neuesten musik"]
+
+
 def test_expand_combined() -> None:
     texts = {t for (t, _, _) in expand_pattern("(Schalte|Mache) [die ]Pumpe an", cap=16)}
     assert "schalte pumpe an" in texts

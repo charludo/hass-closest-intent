@@ -28,8 +28,9 @@ _LOGGER = logging.getLogger(__name__)
 
 _SLOT_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::[a-zA-Z_][a-zA-Z0-9_]*)?\}")
 _RULE_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)>")
-_ALT_RE = re.compile(r"\(([^()]+)\)")
-_OPT_RE = re.compile(r"\[([^\[\]]+)\]")
+# Innermost groups only: splitting a group that holds another one would cut at the inner ``|``.
+_ALT_RE = re.compile(r"\(([^()\[\]]+)\)")
+_OPT_RE = re.compile(r"\[([^()\[\]]+)\]")
 
 
 @dataclass
@@ -151,6 +152,18 @@ def _inner_slot_marker(slot_name: str) -> str:
     return f"\x00slot:{slot_name}\x00"
 
 
+def _first_option(match: re.Match[str]) -> str:
+    return match.group(1).split("|")[0]
+
+
+def _collapse_groups(pattern: str) -> str:
+    while True:
+        collapsed = _OPT_RE.sub(_first_option, _ALT_RE.sub(_first_option, pattern))
+        if collapsed == pattern:
+            return pattern
+        pattern = collapsed
+
+
 def expand_pattern(
     pattern: str,
     cap: int,
@@ -179,9 +192,7 @@ def expand_pattern(
         return _normalise(v_canonical), _normalise_keepcase(v_canonical), variant_slot_names
 
     if cap == 0:
-        text = _ALT_RE.sub(lambda m: m.group(1).split("|")[0], pat)
-        text = _OPT_RE.sub(lambda m: m.group(1).split("|")[0], text)
-        return [_finalise(text)]
+        return [_finalise(_collapse_groups(pat))]
 
     variants: list[str] = [pat]
     while True:
