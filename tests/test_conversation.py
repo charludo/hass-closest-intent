@@ -251,6 +251,39 @@ async def test_sibling_fallback(hass, _capture_async_converse):
 
 
 @pytest.mark.asyncio
+async def test_leading_sentence_wins_over_speech_after_it(hass, _capture_async_converse):
+    """As a whole, the second sentence turns the question into an alarm."""
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {
+        "TimerRestzeit": ["Wie lange noch"],
+        "Wecker": ["{text} wecken"],
+    }
+    agent = _make_agent(hass, threshold=70)
+    await agent.async_added_to_hass()
+
+    await agent.async_process(_conversation_input("Wie lange noch? Ich will dich jetzt wecken."))
+    assert _capture_async_converse["text"] == "Wie lange noch"
+
+
+@pytest.mark.asyncio
+async def test_leading_sentence_bar_is_halfway_from_threshold(hass, _capture_async_converse):
+    """«Wie is das Wetta?» scores 88: enough for threshold 70 (bar 85), not for 80 (bar 90)."""
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {
+        "WetterHeute": ["Wie ist das Wetter"],
+    }
+    text = "Wie is das Wetta? Oh fuck."
+
+    agent = _make_agent(hass, threshold=70)
+    await agent.async_added_to_hass()
+    parsed = await agent.parse_sentence("de", text)
+    assert parsed["matched_text"] == "Wie is das Wetta?"
+
+    strict = _make_agent(hass, threshold=80)
+    await strict.async_added_to_hass()
+    await strict.async_process(_conversation_input(text))
+    assert _capture_async_converse["text"] == text
+
+
+@pytest.mark.asyncio
 async def test_device_and_satellite_ids_propagate_to_hassil(hass, _capture_async_converse):
     """
     The hassil forward must carry device_id/satellite_id so the default

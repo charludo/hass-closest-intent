@@ -554,6 +554,12 @@ def split_sentences(text: str) -> list[str]:
     return [s for s in _SENTENCE_END_RE.split(text.strip()) if s]
 
 
+def leading_parts(text: str) -> list[str]:
+    """The first sentences of ``text`` without the last one, the longest first."""
+    sentences = split_sentences(text)
+    return [" ".join(sentences[:k]) for k in range(len(sentences) - 1, 0, -1)]
+
+
 def _sentence_end_offsets(sentences: list[str]) -> list[int]:
     """Where each sentence but the last ends in the normalised text."""
     offsets: list[int] = []
