@@ -807,7 +807,7 @@ def find_best(
         fixed = _collapse_spaces(cs[0].text.replace(SLOT_WILDCARD, " "))
         ts = int(fuzz.token_sort_ratio(user_norm, _known_words(cs[0], captured, resolver)))
         dropped = _dropped_word_count(cs[0], user_norm)
-        return (absent, _empty_slot_count(cs[0], captured), dropped, -ts, -cs[1], -len(fixed))
+        return (absent, _empty_slot_count(cs[0], captured), -ts, dropped, -cs[1], -len(fixed))
 
     contenders.sort(key=_key)
     return contenders[0]
