@@ -234,6 +234,23 @@ async def test_slot_extraction_and_resolution(hass, _capture_async_converse):
 
 
 @pytest.mark.asyncio
+async def test_same_text_with_other_slots_is_kept(hass, _capture_async_converse):
+    """Two patterns that differ only in their slot are two candidates: the
+    list one resolves "weekday", the wildcard one (first) would keep it."""
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {
+        "AlarmsDelete": ["delete all alarms {when}", "delete all alarms {days}"],
+    }
+    hass.data[DOMAIN][KEY_CONVERSATION_LISTS] = {
+        "days": {"values": ["weekdays", "on weekends"]},
+    }
+    agent = _make_agent(hass, threshold=70)
+    await agent.async_added_to_hass()
+
+    await agent.async_process(_conversation_input("delete all alarms weekday"))
+    assert _capture_async_converse["text"] == "delete all alarms weekdays"
+
+
+@pytest.mark.asyncio
 async def test_sibling_fallback(hass, _capture_async_converse):
     """If best-scored expansion can't extract, fall through to a sibling."""
     hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {

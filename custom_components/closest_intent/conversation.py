@@ -583,8 +583,9 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             if not per_pattern:
                 continue
 
-            # Dedupe across patterns within this intent.
-            seen_texts: set[str] = set()
+            # Dedupe across patterns within this intent. The same text with other slots
+            # is another candidate ("{text} löschen", "{days} löschen").
+            seen: set[tuple[str, tuple[str, ...]]] = set()
             kept = 0
             depth = 0
             while kept < PER_INTENT_CANDIDATE_CAP:
@@ -594,9 +595,10 @@ class ClosestIntentAgent(conversation.ConversationEntity):
                         continue
                     text, display_text, slot_names = forms[depth]
                     progress = True
-                    if text in seen_texts:
+                    key = (text, tuple(slot_names))
+                    if key in seen:
                         continue
-                    seen_texts.add(text)
+                    seen.add(key)
                     candidates.append(
                         Candidate(
                             intent=intent_name,
