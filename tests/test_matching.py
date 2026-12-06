@@ -16,10 +16,12 @@ from matching import (  # type: ignore  # noqa: E402
     Candidate,
     Resolver,
     build_canonical,
+    candidate_score,
     expand_pattern,
     extract_slots,
     find_best,
     score,
+    split_sentences,
 )
 
 
@@ -760,3 +762,33 @@ def test_build_canonical_keeps_raw_when_resolver_finds_nothing() -> None:
     )
     canonical = build_canonical(cand, ["garage"], resolver=r)
     assert canonical == "licht im garage"
+
+
+def test_split_sentences_cuts_only_before_a_space() -> None:
+    assert split_sentences("Aus. Alexa aus.") == ["Aus.", "Alexa aus."]
+    assert split_sentences("Um 7.30 Uhr wecken") == ["Um 7.30 Uhr wecken"]
+
+
+def _slotted(intent: str, pattern: str) -> Candidate:
+    text, display, slots = expand_pattern(pattern, cap=16)[0]
+    return Candidate(
+        intent=intent, pattern_idx=0, text=text, display_text=display, slot_names=slots
+    )
+
+
+def test_slot_spanning_a_sentence_end_costs_points() -> None:
+    r = Resolver()
+    r.match_threshold = 70
+    c = _slotted("Erinnerung", "erinnere mich an {text}")
+    spanning = "Erinnere mich an Milch. Was läuft im Fernsehen?"
+    plain = score(spanning, c.text, r, slot_names=c.slot_names)
+    assert candidate_score(spanning, c, r) == plain - 20
+    assert candidate_score("Erinnere mich an Milch", c, r) == 100
+
+
+def test_slot_after_a_sentence_end_costs_nothing() -> None:
+    r = Resolver()
+    r.match_threshold = 70
+    c = _slotted("WetterInZeit", "wie ist das wetter {zeit}")
+    text = "Wie ist das Wetter? Oh fuck."
+    assert candidate_score(text, c, r) == score(text, c.text, r, slot_names=c.slot_names)

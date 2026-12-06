@@ -541,6 +541,56 @@ def _known_words(candidate: Candidate, captured: list[str] | None, resolver: Res
     )
 
 
+_SENTENCE_END_RE = re.compile(r"(?<=[.?!])\s+")
+# A slot that takes text from both sides of a sentence end usually swallows
+# speech that followed the command ("wie lange noch? ich will dich jetzt
+# wecken." as an alarm named "wie lange noch ich will dich jetzt"). Costly,
+# but not ruled out.
+_SENTENCE_SPANNING_SLOT_PENALTY = 20
+
+
+def split_sentences(text: str) -> list[str]:
+    """``text`` cut after each ``.``, ``?`` or ``!`` that a space follows."""
+    return [s for s in _SENTENCE_END_RE.split(text.strip()) if s]
+
+
+def _sentence_end_offsets(sentences: list[str]) -> list[int]:
+    """Where each sentence but the last ends in the normalised text."""
+    offsets: list[int] = []
+    pos = 0
+    for sentence in sentences[:-1]:
+        pos += len(_normalise_for_capture(sentence))
+        offsets.append(pos)
+        pos += 1
+    return offsets
+
+
+def _slot_spans_sentence_end(user_text: str, sentences: list[str], candidate: Candidate) -> bool:
+    ends = _sentence_end_offsets(sentences)
+    user = _normalise_for_capture(user_text)
+    cursor = 0
+    for value in extract_slots(user_text, candidate) or []:
+        start = user.find(value, cursor) if value else -1
+        if start < 0:
+            continue
+        end = start + len(value)
+        cursor = end
+        if any(start < e < end for e in ends):
+            return True
+    return False
+
+
+def candidate_score(user_text: str, candidate: Candidate, resolver: Resolver) -> int:
+    """``score`` minus the penalty for a slot spanning a sentence end."""
+    s = score(user_text, candidate.text, resolver, slot_names=candidate.slot_names)
+    if s < resolver.match_threshold or not candidate.has_slots:
+        return s
+    sentences = split_sentences(user_text)
+    if len(sentences) > 1 and _slot_spans_sentence_end(user_text, sentences, candidate):
+        return max(0, s - _SENTENCE_SPANNING_SLOT_PENALTY)
+    return s
+
+
 def find_best(
     user_text: str, candidates: Iterable[Candidate], resolver: Resolver
 ) -> tuple[Candidate, int] | None:
@@ -548,7 +598,7 @@ def find_best(
     threshold = resolver.match_threshold
     scored: list[tuple[Candidate, int]] = []
     for c in candidates:
-        s = score(user_text, c.text, resolver, slot_names=c.slot_names)
+        s = candidate_score(user_text, c, resolver)
         if s >= threshold:
             scored.append((c, s))
     if not scored:
