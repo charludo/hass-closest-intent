@@ -325,6 +325,24 @@ def test_find_best_keeps_slotted_intent_when_clearly_higher() -> None:
     assert res[0].intent == "WetterStunde"
 
 
+def test_find_best_prefers_candidate_filling_all_slots() -> None:
+    # "nudeltimer" scores against "{x} timer löschen", but extraction snaps to the word start
+    leaves_empty = Candidate(
+        intent="Named",
+        pattern_idx=0,
+        text=f"{SLOT_WILDCARD} timer löschen",
+        slot_names=["label"],
+    )
+    fills_all = Candidate(
+        intent="Named", pattern_idx=1, text=f"{SLOT_WILDCARD} löschen", slot_names=["label"]
+    )
+    assert extract_slots("nudeltimer löschen", leaves_empty) == [""]
+    for cands in ([leaves_empty, fills_all], [fills_all, leaves_empty]):
+        res = find_best("nudeltimer löschen", cands, Resolver(match_threshold=70))
+        assert res is not None
+        assert res[0].pattern_idx == 1
+
+
 def test_find_best_picks_highest() -> None:
     cands = [
         Candidate(intent="A", pattern_idx=0, text="schalte das licht an"),
