@@ -324,19 +324,12 @@ def _uncovered_texts(
     return texts
 
 
-def _slotted_score(
-    parts: list[str],
-    user_norm: str,
-    slot_names: list[str] | None = None,
-    resolver: Resolver | None = None,
-) -> int:
-    user_len = len(user_norm)
-    if user_len == 0:
-        return 0
-
+def _align_parts(parts: list[str], user_norm: str) -> list[tuple[int, int, int, int]]:
+    """Where the fixed parts sit in the user text, left to right:
+    ``(part_index, dest_start, dest_end, score)`` for each one found."""
     last_part = len(parts) - 1
     cursor = 0
-    aligned: list[tuple[int, int, int, int]] = []  # (part_index, dest_start, dest_end, score)
+    aligned: list[tuple[int, int, int, int]] = []
     for i, part in enumerate(parts):
         seg = part.strip()
         if not seg:
@@ -361,7 +354,20 @@ def _slotted_score(
                 continue
         aligned.append((i, ds, de, int(a.score)))
         cursor = de
+    return aligned
 
+
+def _slotted_score(
+    parts: list[str],
+    user_norm: str,
+    slot_names: list[str] | None = None,
+    resolver: Resolver | None = None,
+) -> int:
+    user_len = len(user_norm)
+    if user_len == 0:
+        return 0
+
+    aligned = _align_parts(parts, user_norm)
     aligned_idx = {a[0] for a in aligned}
     missing_segments = [
         p.strip() for i, p in enumerate(parts) if p.strip() and i not in aligned_idx
@@ -419,6 +425,14 @@ def _slotted_score(
     if n_segments <= 0:
         return 0
     return min(100, numerator // n_segments)
+
+
+def _dropped_word_count(candidate: Candidate, user_norm: str) -> int:
+    if not candidate.has_slots:
+        return 0
+    parts = candidate.text.split(SLOT_WILDCARD)
+    aligned = _align_parts(parts, user_norm)
+    return sum(len(text.split()) for text in _uncovered_texts(parts, aligned, user_norm))
 
 
 _FIND_BEST_TIEBREAK_BAND = 15
@@ -481,12 +495,13 @@ def find_best(
     user_norm = _normalise(user_text)
     user_tokens = user_norm.split()
 
-    def _key(cs: tuple[Candidate, int]) -> tuple[int, int, int, int, int]:
+    def _key(cs: tuple[Candidate, int]) -> tuple[int, int, int, int, int, int]:
         captured = extract_slots(user_text, cs[0]) if cs[0].has_slots else []
         absent = _absent_fixed_token_count(cs[0].text, _tokens_outside_slots(user_tokens, captured))
         fixed = re.sub(r"\s+", " ", cs[0].text.replace(SLOT_WILDCARD, " ")).strip()
         ts = int(fuzz.token_sort_ratio(user_norm, fixed))
-        return (absent, _empty_slot_count(cs[0], captured), -ts, -cs[1], -len(fixed))
+        dropped = _dropped_word_count(cs[0], user_norm)
+        return (absent, _empty_slot_count(cs[0], captured), dropped, -ts, -cs[1], -len(fixed))
 
     contenders.sort(key=_key)
     return contenders[0]

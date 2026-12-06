@@ -366,6 +366,30 @@ def test_find_best_does_not_count_a_slot_word_as_fixed_word() -> None:
     assert res[0].intent == "Delete"
 
 
+def test_find_best_prefers_candidate_dropping_fewer_words() -> None:
+    """In the tie band, a candidate leaving words outside its pattern loses to
+    one that accounts for them, whatever the overlap of the part it keeps:
+    "erinnerung an {x} löschen" anchors "löschen" on "wäsche" and drops
+    "in 10 minuten"; "erinnerung {x}" takes everything."""
+    create = Candidate(
+        intent="Create", pattern_idx=0, text=f"erinnerung {SLOT_WILDCARD}", slot_names=["text"]
+    )
+    delete = Candidate(
+        intent="Delete",
+        pattern_idx=0,
+        text=f"erinnerung an {SLOT_WILDCARD} löschen",
+        slot_names=["text"],
+    )
+    resolver = Resolver(match_threshold=70)
+    for cands in ([create, delete], [delete, create]):
+        res = find_best("erinnerung an die wäsche in 10 minuten", cands, resolver)
+        assert res is not None
+        assert res[0].intent == "Create"
+    res = find_best("erinnerung an die wäsche löschen", [create, delete], resolver)
+    assert res is not None
+    assert res[0].intent == "Delete"
+
+
 def test_find_best_picks_highest() -> None:
     cands = [
         Candidate(intent="A", pattern_idx=0, text="schalte das licht an"),
