@@ -930,3 +930,24 @@ def test_slot_after_a_sentence_end_costs_nothing() -> None:
     c = _slotted("WetterInZeit", "wie ist das wetter {zeit}")
     text = "Wie ist das Wetter? Oh fuck."
     assert candidate_score(text, c, r) == score(text, c.text, r, slot_names=c.slot_names)
+
+
+def test_find_best_list_value_beside_a_wildcard_counts_like_fixed_words() -> None:
+    """A list value at the front of the wildcard's text explains its words:
+    the candidate that takes it as its value wins the tie with the bare
+    wildcard, which would take it as text."""
+    plain = Candidate(
+        intent="Set", pattern_idx=0, text=f"alarm {SLOT_WILDCARD}", slot_names=["when"]
+    )
+    days = Candidate(
+        intent="Set",
+        pattern_idx=1,
+        text=f"alarm {SLOT_WILDCARD} {SLOT_WILDCARD}",
+        slot_names=["days", "when"],
+    )
+    resolver = Resolver(slot_values=_DAYS.slot_values, match_threshold=70)
+    for cands in ([plain, days], [days, plain]):
+        best = find_best("alarm weekdays at 7", cands, resolver)
+        assert best is not None and best[0] is days
+        best = find_best("alarm tomorrow at 7", cands, resolver)
+        assert best is not None and best[0] is plain

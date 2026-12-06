@@ -443,18 +443,20 @@ def _full_einkauf_todo_pool() -> list[Candidate]:
     return out
 
 
-def _agent_match(user: str, candidates: list[Candidate]) -> tuple[str, list[str]] | None:
+def _agent_match(
+    user: str, candidates: list[Candidate], resolver: Resolver = _RESOLVER
+) -> tuple[str, list[str]] | None:
     """
     Mimic the agent's full match -> extract -> fallback flow without
     booting the conversation entity. Returns (intent, captured) or None.
     """
-    match = find_best(user, candidates, _RESOLVER)
+    match = find_best(user, candidates, resolver)
     if match is None:
         return None
     candidate, _ = match
     if not candidate.has_slots:
         return (candidate.intent, [])
-    captured = extract_slots(user, candidate)
+    captured = extract_slots(user, candidate, resolver)
     if captured is None:
         # walk same-intent siblings in score order until one extracts
         scored = sorted(
@@ -468,7 +470,7 @@ def _agent_match(user: str, candidates: list[Candidate]) -> tuple[str, list[str]
         for c, s in scored:
             if s < THRESHOLD:
                 break
-            captured = extract_slots(user, c)
+            captured = extract_slots(user, c, resolver)
             if captured is not None:
                 candidate = c
                 break
@@ -1044,3 +1046,33 @@ def test_regression_strahler_an_does_not_route_to_ist_geraet_an() -> None:
     intent, captured = result
     assert intent == "DeviceTurnOn", f"matched wrong intent: {intent}"
     assert captured == ["strahler"], f"bad capture: {captured!r}"
+
+
+_ALARM_POOL = _pool_from_patterns(
+    {
+        "AlarmSet": ["Wecker {when}", "Wecker {days} {when}"],
+        "AlarmsDelete": ["Alle Wecker {when} löschen", "Alle Wecker {days} löschen"],
+    }
+)
+_ALARM_RESOLVER = Resolver(
+    slot_values={"days": ["werktags", "jeden Tag", "am Wochenende", "montags"]},
+    match_threshold=THRESHOLD,
+)
+
+
+@pytest.mark.parametrize(
+    "user,intent,captured",
+    [
+        ("Wecker werktags um 7", "AlarmSet", ["werktags", "um 7"]),
+        ("Wecker jeden Tag um 6:30", "AlarmSet", ["jeden Tag", "um 6:30"]),
+        ("Wecker um 7", "AlarmSet", ["um 7"]),
+        ("Wecker für Samstag um 8", "AlarmSet", ["für Samstag um 8"]),
+        ("Alle Wecker werktags löschen", "AlarmsDelete", ["werktags"]),
+        ("Alle Wecker am Wochenende löschen", "AlarmsDelete", ["am Wochenende"]),
+        ("Alle Wecker für morgen löschen", "AlarmsDelete", ["für morgen"]),
+    ],
+)
+def test_regression_list_slot_before_wildcard(user: str, intent: str, captured: list[str]) -> None:
+    """A list value right before a wildcard is the list slot's value, the
+    rest the wildcard's; without one, the bare wildcard takes it all."""
+    assert _agent_match(user, _ALARM_POOL, _ALARM_RESOLVER) == (intent, captured)
