@@ -313,16 +313,10 @@ def _normalise_with_offsets(s: str) -> tuple[str, tuple[int, ...]]:
     return "".join(out), tuple(offsets)
 
 
-def _original_span(
-    s: str, norm: str, offsets: tuple[int, ...], start: int, end: int
-) -> tuple[int, int]:
-    """``norm[start:end]`` without its outer spaces, as a span of ``s``: with
-    the combining marks that end its last letter ("café" decomposed) and the
-    dot that ends a dotted number ("am 3.11.")."""
-    while start < end and norm[start] == " ":
-        start += 1
-    while end > start and norm[end - 1] == " ":
-        end -= 1
+def _original_span(s: str, offsets: tuple[int, ...], start: int, end: int) -> tuple[int, int]:
+    """A span of the normalised text as a span of ``s``: with the combining
+    marks that end its last letter ("café" decomposed) and the dot that ends
+    a dotted number ("am 3.11.")."""
     if start == end:
         pos = offsets[start] if start < len(offsets) else len(s)
         return pos, pos
@@ -365,6 +359,7 @@ def score(
         return _slotted_score(
             candidate_text.split(SLOT_WILDCARD),
             user_norm,
+            _words_as_said(user_text),
             slot_names=slot_names,
             resolver=resolver,
         )
@@ -441,9 +436,116 @@ def _align_parts(parts: list[str], user_norm: str) -> list[tuple[int, int, int, 
     return aligned
 
 
+def _slot_runs(parts: list[str]) -> list[range]:
+    """The candidate's slots grouped into runs with no fixed text between them."""
+    runs: list[range] = []
+    first = 0
+    for k in range(1, len(parts)):
+        if k == len(parts) - 1 or parts[k].strip():
+            runs.append(range(first, k))
+            first = k
+    return runs
+
+
+@functools.lru_cache(maxsize=1024)
+def _words_as_said(s: str) -> tuple[tuple[int, int], ...]:
+    """The words of ``_normalise(s)`` as whitespace in ``s`` separates them:
+    "3.11" is one word, though normalised to "3 11"."""
+    norm, offsets = _normalise_with_offsets(s)
+    words: list[tuple[int, int]] = []
+    first = 0
+    for i, c in enumerate(norm):
+        if c == " " and any(o.isspace() for o in s[offsets[i - 1] + 1 : offsets[i + 1]]):
+            words.append((first, i))
+            first = i + 1
+    if norm:
+        words.append((first, len(norm)))
+    return tuple(words)
+
+
+def _words_between(
+    norm: str, words: tuple[tuple[int, int], ...], left: int, right: int
+) -> list[tuple[int, int]]:
+    """The (parts of) ``words`` in ``norm[left:right]``, relative to ``left``."""
+    out: list[tuple[int, int]] = []
+    for start, end in words:
+        start, end = max(start, left), min(end, right)
+        while start < end and norm[start] == " ":
+            start += 1
+        while end > start and norm[end - 1] == " ":
+            end -= 1
+        if start < end:
+            out.append((start - left, end - left))
+    return out
+
+
+def _is_wildcard(slot_name: str | None, resolver: Resolver | None) -> bool:
+    return resolver is None or not slot_name or not resolver.slot_values.get(slot_name)
+
+
+def _list_ratio(slot_text: str, slot_name: str | None, resolver: Resolver | None) -> int | None:
+    """``None`` for a wildcard."""
+    if _is_wildcard(slot_name, resolver):
+        return None
+    assert resolver is not None and slot_name
+    return resolver.best_value_ratio(slot_name, slot_text)
+
+
+def _split_run(
+    text: str,
+    words: list[tuple[int, int]],
+    slot_names: list[str | None],
+    resolver: Resolver | None,
+) -> list[tuple[int, int]]:
+    """Where each slot of a run takes its ``words`` from ``text`` (normalised).
+
+    Nothing but the list values tells adjacent slots apart: each list slot
+    before the run's first wildcard takes the leading words that best match
+    one of its values (the most words of equal ratio), each one after it the
+    trailing words; the wildcard (else the last slot) takes the rest. Words
+    that match no value (below the slot resolution threshold) stay with the
+    wildcard."""
+    min_ratio = max(1, resolver.slot_resolution_threshold) if resolver else 1
+
+    def best(name: str | None, options: list[tuple[int, int]]) -> tuple[int, int] | None:
+        scored = [
+            (
+                _list_ratio(text[words[first][0] : words[last - 1][1]], name, resolver) or 0,
+                last - first,
+                first,
+                last,
+            )
+            for first, last in options
+        ]
+        ratio, _, first, last = max(scored, default=(0, 0, 0, 0))
+        return (first, last) if ratio >= min_ratio else None
+
+    def chars(first: int, last: int) -> tuple[int, int]:
+        if first == last:
+            pos = words[first][0] if first < len(words) else len(text)
+            return pos, pos
+        return words[first][0], words[last - 1][1]
+
+    rest = next(
+        (k for k, name in enumerate(slot_names) if _is_wildcard(name, resolver)),
+        len(slot_names) - 1,
+    )
+    lo, hi = 0, len(words)
+    taken = [(0, 0)] * len(slot_names)
+    for k in range(rest):
+        taken[k] = best(slot_names[k], [(lo, end) for end in range(lo + 1, hi + 1)]) or (lo, lo)
+        lo = taken[k][1]
+    for k in reversed(range(rest + 1, len(slot_names))):
+        taken[k] = best(slot_names[k], [(start, hi) for start in range(lo, hi)]) or (hi, hi)
+        hi = taken[k][0]
+    taken[rest] = (lo, hi)
+    return [chars(first, last) for first, last in taken]
+
+
 def _slotted_score(
     parts: list[str],
     user_norm: str,
+    said_words: tuple[tuple[int, int], ...],
     slot_names: list[str] | None = None,
     resolver: Resolver | None = None,
 ) -> int:
@@ -474,32 +576,31 @@ def _slotted_score(
     seen: set[tuple[int, int]] = set()
     wildcards = 0
     wildcard_words = 0
-    n_slots = len(parts) - 1
-    for k in range(n_slots):
+    for run in _slot_runs(parts):
         left = 0
         for a in reversed(aligned):
-            if a[0] <= k:
+            if a[0] <= run[0]:
                 left = a[2]
                 break
         right = user_len
         for a in aligned:
-            if a[0] >= k + 1:
+            if a[0] > run[-1]:
                 right = a[1]
                 break
         if (left, right) in seen:
             continue
         seen.add((left, right))
-        n_segments += 1
-        if right > left:
-            slot_text = user_norm[left:right].strip()
-            slot_name = slot_names[k] if slot_names and k < len(slot_names) else None
+        run_text = user_norm[left:right]
+        run_words = _words_between(user_norm, said_words, left, right)
+        names = [slot_names[k] if slot_names and k < len(slot_names) else None for k in run]
+        for slot_name, (start, end) in zip(
+            names, _split_run(run_text, run_words, names, resolver), strict=True
+        ):
+            n_segments += 1
+            slot_text = run_text[start:end]
             if not slot_text:
                 continue
-            ratio = (
-                resolver.best_value_ratio(slot_name, slot_text)
-                if resolver is not None and slot_name
-                else None
-            )
+            ratio = _list_ratio(slot_text, slot_name, resolver)
             if ratio is not None:
                 numerator += ratio
             else:
@@ -626,9 +727,11 @@ def _sentence_end_offsets(user_text: str, sentences: list[str]) -> list[int]:
     return offsets
 
 
-def _slot_spans_sentence_end(user_text: str, sentences: list[str], candidate: Candidate) -> bool:
+def _slot_spans_sentence_end(
+    user_text: str, sentences: list[str], candidate: Candidate, resolver: Resolver
+) -> bool:
     ends = _sentence_end_offsets(user_text, sentences)
-    spans = _slot_spans(user_text, candidate) or []
+    spans = _slot_spans(user_text, candidate, resolver) or []
     return any(start < e < end for start, end in spans for e in ends)
 
 
@@ -638,7 +741,7 @@ def candidate_score(user_text: str, candidate: Candidate, resolver: Resolver) ->
     if s < resolver.match_threshold or not candidate.has_slots:
         return s
     sentences = split_sentences(user_text)
-    if len(sentences) > 1 and _slot_spans_sentence_end(user_text, sentences, candidate):
+    if len(sentences) > 1 and _slot_spans_sentence_end(user_text, sentences, candidate, resolver):
         return max(0, s - _SENTENCE_SPANNING_SLOT_PENALTY)
     return s
 
@@ -666,7 +769,7 @@ def find_best(
     user_tokens = user_norm.split()
 
     def _key(cs: tuple[Candidate, int]) -> tuple[int, int, int, int, int, int]:
-        captured = extract_slots(user_text, cs[0]) if cs[0].has_slots else []
+        captured = extract_slots(user_text, cs[0], resolver) if cs[0].has_slots else []
         absent = _absent_fixed_token_count(cs[0].text, _tokens_outside_slots(user_tokens, captured))
         fixed = _collapse_spaces(cs[0].text.replace(SLOT_WILDCARD, " "))
         ts = int(fuzz.token_sort_ratio(user_norm, _known_words(cs[0], captured, resolver)))
@@ -774,7 +877,9 @@ def _align_fixed_part(fixed: str, user: str, start: int) -> tuple[int, int] | No
     return (start + found.start, start + found.end)
 
 
-def extract_slots(user_text: str, candidate: Candidate) -> list[str] | None:
+def extract_slots(
+    user_text: str, candidate: Candidate, resolver: Resolver | None = None
+) -> list[str] | None:
     """
     Pull slot values out of ``user_text`` aligned to ``candidate``.
 
@@ -783,18 +888,21 @@ def extract_slots(user_text: str, candidate: Candidate) -> list[str] | None:
     and the end of the user text). Imperfect captures (extra leading
     chars from a misaligned boundary) get cleaned up downstream by
     ``Resolver.resolve_slot`` fuzz-matching against the slot's known
-    values.
+    values. Adjacent slots share the text between their fixed parts as
+    ``_split_run`` divides it, by the ``resolver``'s list values.
 
     Returns captured segments in left-to-right slot order, or ``None`` if
     alignment fails.
     """
-    spans = _slot_spans(user_text, candidate)
+    spans = _slot_spans(user_text, candidate, resolver)
     if spans is None:
         return None
     return [user_text[start:end] for start, end in spans]
 
 
-def _slot_spans(user_text: str, candidate: Candidate) -> list[tuple[int, int]] | None:
+def _slot_spans(
+    user_text: str, candidate: Candidate, resolver: Resolver | None
+) -> list[tuple[int, int]] | None:
     """Where ``extract_slots`` cuts each slot value from ``user_text``."""
     if not candidate.has_slots:
         return []
@@ -804,17 +912,18 @@ def _slot_spans(user_text: str, candidate: Candidate) -> list[tuple[int, int]] |
         return None
 
     user, offsets = _normalise_with_offsets(user_text)
+    words = _words_as_said(user_text)
     cursor = 0
     spans: list[tuple[int, int]] = []
 
-    for i, prefix in enumerate(parts[:-1]):
-        prefix_norm = " ".join(prefix.split())
+    for run in _slot_runs(parts):
+        prefix_norm = " ".join(parts[run[0]].split())
         span = _align_fixed_part(prefix_norm, user, cursor)
         if span is None:
             return None
         end_pos = span[1]
 
-        next_norm = " ".join(parts[i + 1].split())
+        next_norm = " ".join(parts[run[-1] + 1].split())
         if next_norm:
             next_span = _align_fixed_part(next_norm, user, end_pos)
             slot_end = next_span[0] if next_span else len(user)
@@ -823,7 +932,10 @@ def _slot_spans(user_text: str, candidate: Candidate) -> list[tuple[int, int]] |
         if next_norm and not user[end_pos:slot_end].strip():
             slot_end = _split_compound(user, slot_end, next_norm.split()[0])
 
-        spans.append(_original_span(user_text, user, offsets, end_pos, slot_end))
+        names: list[str | None] = [candidate.slot_names[k] for k in run]
+        run_words = _words_between(user, words, end_pos, slot_end)
+        for start, end in _split_run(user[end_pos:slot_end], run_words, names, resolver):
+            spans.append(_original_span(user_text, offsets, end_pos + start, end_pos + end))
         cursor = slot_end
 
     return spans

@@ -679,6 +679,65 @@ def test_extract_slots_maps_case_folding_that_changes_length() -> None:
     assert extract_slots("Spiele İstanbul, bitte", cand) == ["İstanbul, bitte"]
 
 
+_DAYS = Resolver(
+    slot_values={
+        "days": ["weekdays", "every day", "on weekends", "mondays"],
+        "music": ["with music", "gently"],
+    }
+)
+
+
+def _adjacent_slots(pattern: str, slot_names: list[str]) -> Candidate:
+    return Candidate(
+        intent="X",
+        pattern_idx=0,
+        text=pattern.replace("{}", SLOT_WILDCARD),
+        slot_names=slot_names,
+    )
+
+
+def test_extract_slots_splits_adjacent_slots_at_the_list_value() -> None:
+    """With no fixed word between them, a list slot takes the words that are
+    one of its values and the wildcard next to it the rest."""
+    cand = _adjacent_slots("alarm {} {}", ["days", "when"])
+    assert extract_slots("alarm weekdays at 7", cand, _DAYS) == ["weekdays", "at 7"]
+    assert extract_slots("Alarm every day at 6:30.", cand, _DAYS) == ["every day", "at 6:30"]
+    cand = _adjacent_slots("wake me {} {}", ["when", "music"])
+    assert extract_slots("wake me at 7 with music", cand, _DAYS) == ["at 7", "with music"]
+
+
+def test_extract_slots_list_slot_takes_no_words_that_are_no_value() -> None:
+    cand = _adjacent_slots("alarm {} {}", ["days", "when"])
+    assert extract_slots("Alarm at 7:30 am", cand, _DAYS) == ["", "at 7:30 am"]
+    assert extract_slots("Alarm on 3.11.", cand, _DAYS) == ["", "on 3.11."]
+
+
+def test_extract_slots_splits_adjacent_slots_only_between_words_as_said() -> None:
+    """ "3.11" is one word: the list value "on 3" doesn't take half of it."""
+    cand = _adjacent_slots("alarm {} {}", ["days", "when"])
+    resolver = Resolver(slot_values={"days": ["on 3"]})
+    assert extract_slots("alarm on 3.11. at 7", cand, resolver) == ["on 3.11.", "at 7"]
+    assert extract_slots("alarm on 3 at 7", cand, resolver) == ["on 3", "at 7"]
+
+
+def test_extract_slots_adjacent_slots_end_at_the_next_fixed_part() -> None:
+    cand = _adjacent_slots("delete alarms {} {} now", ["days", "when"])
+    assert extract_slots("delete alarms on weekends at 7 now", cand, _DAYS) == [
+        "on weekends",
+        "at 7",
+    ]
+    assert extract_slots("delete alarms mondays now", cand, _DAYS) == ["mondays", ""]
+
+
+def test_score_adjacent_list_slot_and_wildcard() -> None:
+    """Each slot of the run counts for itself: a list value at the front
+    scores in full, other words there don't."""
+    cand = f"alarm {SLOT_WILDCARD} {SLOT_WILDCARD}"
+    assert score("alarm weekdays at 7", cand, _DAYS, ["days", "when"]) == 100
+    plain = score("alarm at 7", f"alarm {SLOT_WILDCARD}", _DAYS, ["when"])
+    assert score("alarm at 7", cand, _DAYS, ["days", "when"]) < plain - 20
+
+
 def test_build_canonical_passthrough_no_slots() -> None:
     cand = Candidate(intent="X", pattern_idx=0, text="pumpe an")
     assert build_canonical(cand, []) == "pumpe an"
