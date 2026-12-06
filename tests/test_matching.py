@@ -781,6 +781,18 @@ def test_split_sentences_cuts_only_before_a_space() -> None:
     assert split_sentences("Um 7.30 Uhr wecken") == ["Um 7.30 Uhr wecken"]
 
 
+def test_split_sentences_keeps_ordinals() -> None:
+    assert split_sentences("Wann ist am 21. Juni Sonnenaufgang?") == [
+        "Wann ist am 21. Juni Sonnenaufgang?"
+    ]
+    assert split_sentences("Weck mich am 3. Dezember. Danke.") == [
+        "Weck mich am 3. Dezember.",
+        "Danke.",
+    ]
+    assert split_sentences("Wecker auf 7. Was läuft?") == ["Wecker auf 7. Was läuft?"]
+    assert split_sentences("Spiel B2. Danke.") == ["Spiel B2.", "Danke."]
+
+
 def test_leading_parts_longest_first_without_whole() -> None:
     assert leading_parts("Eins. Zwei? Drei!") == ["Eins. Zwei?", "Eins."]
     assert leading_parts("Eins.") == []
