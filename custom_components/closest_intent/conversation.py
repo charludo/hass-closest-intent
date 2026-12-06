@@ -48,10 +48,10 @@ try:
         Candidate,
         Resolver,
         build_canonical,
+        candidate_score,
         expand_pattern,
         extract_slots,
         find_best,
-        score,
     )
 except ImportError:  # pragma: no cover
     from const import (  # type: ignore
@@ -83,10 +83,10 @@ except ImportError:  # pragma: no cover
         Candidate,
         Resolver,
         build_canonical,
+        candidate_score,
         expand_pattern,
         extract_slots,
         find_best,
-        score,
     )
 
 _LOGGER = logging.getLogger(__name__)
@@ -788,7 +788,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         """Highest-scoring same-intent slot-bearing sibling whose slots extract."""
         scored = sorted(
             (
-                (score(user_text, c.text, resolver, slot_names=c.slot_names), c)
+                (candidate_score(user_text, c, resolver), c)
                 for c in candidates
                 if c is not skip and c.intent == skip.intent and c.has_slots
             ),
@@ -948,7 +948,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         if debug_top_candidates:
             scored_for_debug = sorted(
                 (
-                    (c, score(sentence, c.text, resolver, slot_names=c.slot_names))
+                    (c, candidate_score(sentence, c, resolver))
                     for c in (user_candidates + builtin_candidates)
                 ),
                 key=lambda cs: -cs[1],
