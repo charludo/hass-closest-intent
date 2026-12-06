@@ -1,0 +1,12 @@
+changelog:
+  exclude:
+    labels: [duplicate, invalid, wontfix]
+  categories:
+    - title: ✨ Enhancements
+      labels: [enhancement]
+    - title: 🐛 Bug fixes
+      labels: [bug]
+    - title: 📝 Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ["*"]
