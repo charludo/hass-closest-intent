@@ -753,7 +753,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         if candidate.has_slots:
             if not self._slot_extraction:
                 return None
-            captured = extract_slots(text, candidate)
+            captured = extract_slots(text, candidate, resolver)
             if captured is None:
                 sibling = self._best_extractable_sibling(text, candidate, candidates, resolver)
                 if sibling is None:
@@ -821,7 +821,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         for s, c in scored:
             if s < resolver.match_threshold:
                 break
-            captured = extract_slots(user_text, c)
+            captured = extract_slots(user_text, c, resolver)
             if captured is not None:
                 return (c, captured, s)
         return None
