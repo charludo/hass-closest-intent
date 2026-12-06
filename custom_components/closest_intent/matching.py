@@ -336,9 +336,13 @@ def score(
 
 
 # A wildcard (a slot without known values) takes whatever lies between the
-# fixed parts, so a long sentence that merely contains a pattern's fixed words
-# would score like the command. A candidate's wildcards together earn full
-# credit up to this many words, proportionally less beyond.
+# fixed parts and can't be scored by itself, so it is credited with the fixed
+# parts' mean: full points would hand it half the score before any fixed word
+# fits ("and that's it, a zero gutter change" -> "{wildcard} timer"), none
+# would let one exact fixed word carry any sentence around it. A long sentence
+# that merely contains a pattern's fixed words must not score like the command
+# either: a candidate's wildcards together get that credit up to this many
+# words, proportionally less beyond.
 _WILDCARD_FULL_CREDIT_WORDS = 8
 _UNCOVERED_WORD_PENALTY = 15
 
@@ -418,6 +422,7 @@ def _slotted_score(
 
     numerator = sum(sc for _, _, _, sc in aligned)
     n_segments = len(aligned) + len(missing_segments)
+    fixed_mean = numerator // len(aligned) if aligned else 0
 
     for text in _uncovered_texts(parts, aligned, user_norm):
         words = len(text.split())
@@ -462,7 +467,7 @@ def _slotted_score(
                 wildcards += 1
                 wildcard_words += len(slot_text.split())
 
-    wildcard_credit = 100 * wildcards
+    wildcard_credit = fixed_mean * wildcards
     if wildcard_words > _WILDCARD_FULL_CREDIT_WORDS:
         wildcard_credit = wildcard_credit * _WILDCARD_FULL_CREDIT_WORDS // wildcard_words
     numerator += wildcard_credit
