@@ -667,22 +667,29 @@ def _tokens_outside_slots(user_tokens: list[str], captured: list[str] | None) ->
 
 def _known_words(candidate: Candidate, captured: list[str] | None, resolver: Resolver) -> str:
     """The candidate's fixed words with each slot replaced by its captured value, when every
-    slot holds a value of its list: "schalte das pflanzlicht an" is "schalte das {geraet} an",
+    list slot holds a value of its list: "schalte das pflanzlicht an" is "schalte das {geraet} an",
     not "schalte das licht an". A value that merely resolves to a list value ("musik" to the
     track "Wassermusik") doesn't count, and neither does a partly filled candidate: it would
-    shift the comparison unevenly between candidates."""
+    shift the comparison unevenly between candidates. Wildcard slots add nothing and don't stop
+    the list values beside them from counting ("wecker werktags um 7" is "wecker {tag} {text}"
+    more than "wecker {text}")."""
     parts = candidate.text.split(SLOT_WILDCARD)
     values = [_normalise(value) for value in captured or []]
+    ratios = [
+        _list_ratio(value, name, resolver)
+        for name, value in zip(candidate.slot_names, values, strict=False)
+    ]
     all_known = len(values) == len(candidate.slot_names) == len(parts) - 1 and all(
-        (ratio := resolver.best_value_ratio(name, value)) is not None
-        and ratio >= _KNOWN_VALUE_MIN_RATIO
-        for name, value in zip(candidate.slot_names, values, strict=True)
+        ratio is None or ratio >= _KNOWN_VALUE_MIN_RATIO for ratio in ratios
     )
     if not all_known:
         return _collapse_spaces(" ".join(parts))
     return _collapse_spaces(
         parts[0]
-        + "".join(f" {value} {rest}" for value, rest in zip(values, parts[1:], strict=True))
+        + "".join(
+            f" {'' if ratio is None else value} {rest}"
+            for value, ratio, rest in zip(values, ratios, parts[1:], strict=True)
+        )
     )
 
 
