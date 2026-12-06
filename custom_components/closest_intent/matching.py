@@ -15,8 +15,9 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from rapidfuzz import fuzz, process
 
@@ -376,10 +377,17 @@ def _align_parts(parts: list[str], user_norm: str) -> list[tuple[int, int, int, 
             continue
         need_wb_start = i < last_part
         need_wb_end = i > 0
-        if " " not in user_norm[ds:de]:
-            if need_wb_start and not _is_word_boundary_start(user_norm, ds):
-                continue
-            if need_wb_end and not _is_word_boundary_end(user_norm, de):
+        mid_word = (need_wb_start and not _is_word_boundary_start(user_norm, ds)) or (
+            need_wb_end and not _is_word_boundary_end(user_norm, de)
+        )
+        if " " not in user_norm[ds:de] and mid_word:
+            for s, e in _alignments_from(seg, user_norm, ds + 1, a.score):
+                if (e - s) >= _DEST_COVERAGE_MIN_RATIO * len(seg) and _is_whole_word(
+                    user_norm, s, e
+                ):
+                    ds, de = s, e
+                    break
+            else:
                 continue
         aligned.append((i, ds, de, int(a.score)))
         cursor = de
@@ -548,6 +556,30 @@ def _is_word_boundary_end(sub: str, pos: int) -> bool:
     return pos == len(sub) or not sub[pos].isalnum()
 
 
+def _is_whole_word(sub: str, start: int, end: int) -> bool:
+    return _is_word_boundary_start(sub, start) and _is_word_boundary_end(sub, end)
+
+
+def _alignments_from(
+    seg: str, text: str, start: int, min_score: float
+) -> Iterator[tuple[int, int]]:
+    """Successive alignments of ``seg`` in ``text``, each searched from one char past the
+    previous start, until one scores below ``min_score``: after a hit inside a word (the "an"
+    in "pflanzlicht an"), the real one may follow."""
+    while start < len(text):
+        a = fuzz.partial_ratio_alignment(seg, text[start:])
+        if a is None or a.score < min_score:
+            return
+        yield start + a.dest_start, start + a.dest_end
+        start += a.dest_start + 1
+
+
+class _Window(NamedTuple):
+    start: int
+    end: int
+    score: int
+
+
 _MAX_BOUNDARY_LOOKAHEAD = 8
 _MID_WORD_ALIGNMENT_PENALTY = 25
 
@@ -563,13 +595,13 @@ def _align_fixed_part(fixed: str, user: str, start: int) -> tuple[int, int] | No
     if align is None or align.score < _MIN_ALIGNMENT_SCORE:
         return None
 
-    def _score_window(s: int, e: int) -> int:
+    def score_window(s: int, e: int) -> int:
         sc = int(fuzz.ratio(fixed, sub[s:e]))
         if not (_is_word_boundary_start(sub, s) and _is_word_boundary_end(sub, e)):
             sc -= _MID_WORD_ALIGNMENT_PENALTY
         return sc
 
-    def _boundaries(pivot: int, forward: bool) -> Iterable[int]:
+    def boundaries(pivot: int, forward: bool) -> Iterable[int]:
         """Up to ``_MAX_BOUNDARY_LOOKAHEAD`` word boundaries in one direction."""
         out: list[int] = []
         pos = pivot
@@ -591,17 +623,26 @@ def _align_fixed_part(fixed: str, user: str, start: int) -> tuple[int, int] | No
                 pos = prev
         return out
 
-    best_start, best_end = align.dest_start, align.dest_end
-    best = _score_window(best_start, best_end)
-    for e in _boundaries(best_start, forward=True):
-        sc = _score_window(best_start, e)
-        if sc > best:
-            best_end, best = e, sc
-    for s in _boundaries(align.dest_start, forward=False):
-        sc = _score_window(s, best_end)
-        if sc > best:
-            best_start, best = s, sc
-    return (start + best_start, start + best_end)
+    def widen(a_start: int, a_end: int) -> _Window:
+        best = _Window(a_start, a_end, score_window(a_start, a_end))
+        for e in boundaries(a_start, forward=True):
+            sc = score_window(a_start, e)
+            if sc > best.score:
+                best = _Window(a_start, e, sc)
+        for s in boundaries(a_start, forward=False):
+            sc = score_window(s, best.end)
+            if sc > best.score:
+                best = _Window(s, best.end, sc)
+        return best
+
+    found = widen(align.dest_start, align.dest_end)
+    if not _is_whole_word(sub, found.start, found.end):
+        for s, e in _alignments_from(fixed, sub, align.dest_start + 1, align.score):
+            window = widen(s, e)
+            if _is_whole_word(sub, window.start, window.end) and window.score >= found.score:
+                found = window
+                break
+    return (start + found.start, start + found.end)
 
 
 def extract_slots(user_text: str, candidate: Candidate) -> list[str] | None:

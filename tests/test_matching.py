@@ -187,6 +187,45 @@ def test_score_slot_pattern_rejects_mid_word_anchor() -> None:
     assert score("wann ist heute sonnenuntergang", cand) < 70
 
 
+def test_score_slot_pattern_skips_anchor_inside_slot_value() -> None:
+    """The first "an" in "pflanzlicht an" sits inside "pflanzlicht"; the real one comes later."""
+    assert score("pflanzlicht an", f"{SLOT_WILDCARD} an") >= 90
+    assert score("schalte das pflanzlicht an", f"schalte das {SLOT_WILDCARD} an") >= 90
+    assert score("schalte die pumpe ein", f"schalte die {SLOT_WILDCARD} ein") >= 90
+    assert score("ausgangslicht aus", f"{SLOT_WILDCARD} aus") >= 90
+
+
+def test_find_best_device_name_containing_the_anchor() -> None:
+    """
+    "Pflanzlicht an" went to "Licht an" (all lights), "Schalte das Pflanzlicht an" to
+    "Schalte das Licht aus".
+    """
+    r = Resolver(slot_values={"geraet": ["Pflanzlicht", "Strahler"]})
+    cands = [
+        Candidate(
+            intent="DeviceTurnOn", pattern_idx=0, text=f"{SLOT_WILDCARD} an", slot_names=["geraet"]
+        ),
+        Candidate(
+            intent="DeviceTurnOn",
+            pattern_idx=1,
+            text=f"schalte das {SLOT_WILDCARD} an",
+            slot_names=["geraet"],
+        ),
+        Candidate(intent="LichtAn", pattern_idx=0, text="licht an"),
+        Candidate(intent="LichtAus", pattern_idx=0, text="schalte das licht aus"),
+    ]
+    for text in ("pflanzlicht an", "schalte das pflanzlicht an"):
+        best = find_best(text, cands, r)
+        assert best is not None and best[0].intent == "DeviceTurnOn", text
+    best = find_best("licht an", cands, r)
+    assert best is not None and best[0].intent == "LichtAn"
+
+
+def test_extract_slots_device_name_containing_the_anchor() -> None:
+    cand = Candidate(intent="On", pattern_idx=0, text=f"{SLOT_WILDCARD} an", slot_names=["geraet"])
+    assert extract_slots("pflanzlicht an", cand) == ["pflanzlicht"]
+
+
 def test_score_slot_proportion_penalty_for_oversized_input() -> None:
     """A tiny fixed part shouldn't anchor a slot intent against a long user sentence."""
     short_fixed = f"{SLOT_WILDCARD} an"
