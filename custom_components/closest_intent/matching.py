@@ -442,6 +442,15 @@ def _absent_fixed_token_count(cand_text: str, user_tokens: list[str]) -> int:
     return absent
 
 
+def _empty_slot_count(user_text: str, candidate: Candidate) -> int:
+    if not candidate.has_slots:
+        return 0
+    captured = extract_slots(user_text, candidate)
+    if captured is None:
+        return len(candidate.slot_names)
+    return sum(1 for value in captured if not value.strip())
+
+
 def find_best(
     user_text: str, candidates: Iterable[Candidate], resolver: Resolver
 ) -> tuple[Candidate, int] | None:
@@ -464,11 +473,11 @@ def find_best(
     user_norm = _normalise(user_text)
     user_tokens = user_norm.split()
 
-    def _key(cs: tuple[Candidate, int]) -> tuple[int, int, int, int]:
+    def _key(cs: tuple[Candidate, int]) -> tuple[int, int, int, int, int]:
         absent = _absent_fixed_token_count(cs[0].text, user_tokens)
         fixed = re.sub(r"\s+", " ", cs[0].text.replace(SLOT_WILDCARD, " ")).strip()
         ts = int(fuzz.token_sort_ratio(user_norm, fixed))
-        return (absent, -ts, -cs[1], -len(fixed))
+        return (absent, _empty_slot_count(user_text, cs[0]), -ts, -cs[1], -len(fixed))
 
     contenders.sort(key=_key)
     return contenders[0]
