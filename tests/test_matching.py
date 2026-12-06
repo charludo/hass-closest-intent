@@ -1018,3 +1018,25 @@ def test_find_best_names_the_wildcards_fixed_words_over_a_shorter_pattern() -> N
     for text in ("play music by bach", "please play music by bach"):
         best = find_best(text, [play, by], resolver)
         assert best is not None and best[0] is by, text
+
+
+def test_find_best_keeps_a_captured_name_over_a_slightly_closer_pattern() -> None:
+    """Token overlap decides the tie band only when it clearly differs: a pattern that
+    takes "pasta" as the timer's name must not lose to one that leaves the word over."""
+    named = Candidate(
+        intent="Timer",
+        pattern_idx=0,
+        text=f"set a {SLOT_WILDCARD} timer for {SLOT_WILDCARD} minutes",
+        slot_names=["name", "minutes"],
+    )
+    plain = Candidate(
+        intent="Timer",
+        pattern_idx=1,
+        text=f"start a timer for {SLOT_WILDCARD} minutes",
+        slot_names=["minutes"],
+    )
+    resolver = Resolver(match_threshold=70)
+    for text in ("set pasta timer for 10 minutes", "set a pasta timer for 10 minutes okay"):
+        for cands in ([named, plain], [plain, named]):
+            best = find_best(text, cands, resolver)
+            assert best is not None and best[0] is named, text

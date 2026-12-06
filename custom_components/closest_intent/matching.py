@@ -801,16 +801,33 @@ def find_best(
     user_norm = _normalise(user_text)
     user_tokens = user_norm.split()
 
-    def _key(cs: tuple[Candidate, int]) -> tuple[int, int, int, int, int, int]:
+    def _stats(cs: tuple[Candidate, int]) -> tuple[int, int, int, int]:
         captured = extract_slots(user_text, cs[0], resolver) if cs[0].has_slots else []
         absent = _absent_fixed_token_count(cs[0].text, _tokens_outside_slots(user_tokens, captured))
-        fixed = _collapse_spaces(cs[0].text.replace(SLOT_WILDCARD, " "))
         ts = int(fuzz.token_sort_ratio(user_norm, _known_words(cs[0], captured, resolver)))
-        dropped = _dropped_word_count(cs[0], user_norm)
-        return (absent, _empty_slot_count(cs[0], captured), -ts, dropped, -cs[1], -len(fixed))
+        return (
+            absent,
+            _empty_slot_count(cs[0], captured),
+            ts,
+            _dropped_word_count(cs[0], user_norm),
+        )
 
-    contenders.sort(key=_key)
-    return contenders[0]
+    stats = [(cs, _stats(cs)) for cs in contenders]
+    best_overlap = max(overlap for _, (_, _, overlap, _) in stats)
+
+    def overlap_rank(overlap: int) -> int:
+        """Candidates within half a tie band of the best overlap share its rank: a point
+        or two says nothing, and must not outweigh the words a pattern leaves unused."""
+        return (
+            -best_overlap if overlap >= best_overlap - _FIND_BEST_TIEBREAK_BAND // 2 else -overlap
+        )
+
+    def _key(item: tuple[tuple[Candidate, int], tuple[int, int, int, int]]) -> tuple[int, ...]:
+        (candidate, score), (absent, empty, overlap, dropped) = item
+        fixed = _collapse_spaces(candidate.text.replace(SLOT_WILDCARD, " "))
+        return (absent, empty, overlap_rank(overlap), dropped, -overlap, -score, -len(fixed))
+
+    return min(stats, key=_key)[0]
 
 
 def _is_word_boundary_start(sub: str, pos: int) -> bool:
