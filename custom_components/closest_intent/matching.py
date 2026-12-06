@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 try:
     from .const import SLOT_WILDCARD
@@ -32,6 +32,8 @@ _RULE_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)>")
 _ALT_RE = re.compile(r"\(([^()\[\]]+)\)")
 _OPT_RE = re.compile(r"\[([^()\[\]]+)\]")
 
+_RATIO_CACHE_SIZE = 4096
+
 
 @dataclass
 class Resolver:
@@ -42,6 +44,34 @@ class Resolver:
     match_threshold: int = 70
     slot_resolution_threshold: int = 70
     _unknown_rules_seen: set[str] = field(default_factory=set, repr=False)
+    # Lists hold thousands of values (a music library's tracks) and every
+    # candidate with that slot scores against all of them.
+    _scoring_values: dict[str, list[str]] = field(default_factory=dict, repr=False)
+    _resolution_values: dict[str, list[str]] = field(default_factory=dict, repr=False)
+    # Each form of one pattern captures the same words, so the same text recurs.
+    _ratio_cache: dict[tuple[str, str], int] = field(default_factory=dict, repr=False)
+
+    def _cached_values(
+        self, cache: dict[str, list[str]], list_name: str, normalise: Callable[[str], str]
+    ) -> list[str]:
+        cached = cache.get(list_name)
+        if cached is None:
+            cached = [normalise(v) for v in self.slot_values[list_name]]
+            cache[list_name] = cached
+        return cached
+
+    def best_value_ratio(self, list_name: str, slot_text: str) -> int | None:
+        if not self.slot_values.get(list_name):
+            return None
+        key = (slot_text, list_name)
+        ratio = self._ratio_cache.get(key)
+        if ratio is None:
+            values = self._cached_values(self._scoring_values, list_name, _normalise)
+            ratio = int(process.extractOne(slot_text, values, scorer=fuzz.ratio)[1])
+            if len(self._ratio_cache) >= _RATIO_CACHE_SIZE:
+                self._ratio_cache.clear()
+            self._ratio_cache[key] = ratio
+        return ratio
 
     def inline_rules(self, pattern: str) -> str:
         """Replace ``<rule>`` references in ``pattern`` with ``(form1|form2|...)``.
@@ -91,20 +121,18 @@ class Resolver:
             return captured
 
         captured_norm = captured.strip().lower()
-        for v in values:
-            if v.lower() == captured_norm:
+        lowered = self._cached_values(self._resolution_values, list_name, str.lower)
+        for v, low in zip(values, lowered, strict=True):
+            if low == captured_norm:
                 return v
 
-        threshold = self.slot_resolution_threshold
-        best: str | None = None
-        best_score = 0
-        for v in values:
-            s = int(fuzz.token_sort_ratio(captured_norm, v.lower(), score_cutoff=threshold))
-            if s > best_score:
-                best, best_score = v, s
-        if best is not None and best_score >= threshold:
-            return best
-        return captured
+        hit = process.extractOne(
+            captured_norm,
+            lowered,
+            scorer=fuzz.token_sort_ratio,
+            score_cutoff=self.slot_resolution_threshold,
+        )
+        return values[hit[2]] if hit is not None else captured
 
 
 @dataclass
@@ -299,16 +327,6 @@ _WILDCARD_FULL_CREDIT_WORDS = 8
 _UNCOVERED_WORD_PENALTY = 15
 
 
-def _known_values(slot_name: str | None, resolver: Resolver | None) -> list[str]:
-    if resolver is None or not slot_name:
-        return []
-    return resolver.slot_values.get(slot_name, [])
-
-
-def _best_value_ratio(slot_text: str, values: list[str]) -> int:
-    return max(int(fuzz.ratio(slot_text, _normalise(v))) for v in values)
-
-
 def _uncovered_texts(
     parts: list[str], aligned: list[tuple[int, int, int, int]], user_norm: str
 ) -> list[str]:
@@ -410,9 +428,13 @@ def _slotted_score(
             slot_name = slot_names[k] if slot_names and k < len(slot_names) else None
             if not slot_text:
                 continue
-            values = _known_values(slot_name, resolver)
-            if values:
-                numerator += _best_value_ratio(slot_text, values)
+            ratio = (
+                resolver.best_value_ratio(slot_name, slot_text)
+                if resolver is not None and slot_name
+                else None
+            )
+            if ratio is not None:
+                numerator += ratio
             else:
                 wildcards += 1
                 wildcard_words += len(slot_text.split())
