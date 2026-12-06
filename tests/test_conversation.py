@@ -14,6 +14,7 @@ Coverage:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import sys
 import types
@@ -350,10 +351,60 @@ async def test_registry_change_triggers_rebuild(hass, _capture_async_converse):
     hass.bus.fire("area_registry_updated", {})
     assert hass._scheduled_actions, "expected debounced rebuild to be scheduled"
     _, scheduled_action = hass._scheduled_actions.pop()
-    await scheduled_action(None)
+    # A coroutine target would run as a tracked task and block HA's startup.
+    assert not inspect.iscoroutinefunction(scheduled_action)
+    scheduled_action(None)
 
     pool = agent._pools["de"]
     assert pool[0].slot_values.get("area") == ["Küche", "Wohnzimmer"]
+
+
+@pytest.mark.asyncio
+async def test_conversation_reload_triggers_rebuild(hass, _capture_async_converse):
+    """`conversation.reload` (new custom_sentences lists) rebuilds the pool;
+    other service calls don't."""
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {
+        "Musik": ["Musik von {artist}"],
+    }
+    hass.data[DOMAIN][KEY_CONVERSATION_LISTS] = {"artist": {"values": ["Alejandro Ruiz"]}}
+    agent = _make_agent(hass, threshold=70)
+    await agent.async_added_to_hass()
+
+    hass.bus.fire("call_service", {"domain": "light", "service": "turn_on"})
+    hass.bus.fire("call_service", {"domain": "conversation", "service": "process"})
+    assert not hass._scheduled_actions
+
+    hass.data[DOMAIN][KEY_CONVERSATION_LISTS]["artist"]["values"] = ["Alexander Borodin"]
+    hass.bus.fire("call_service", {"domain": "conversation", "service": "reload"})
+    assert hass._scheduled_actions, "expected debounced rebuild to be scheduled"
+    _, scheduled_action = hass._scheduled_actions.pop()
+    scheduled_action(None)
+
+    assert agent._pools["de"][0].slot_values.get("artist") == ["Alexander Borodin"]
+
+
+@pytest.mark.asyncio
+async def test_irrelevant_entity_registry_update_is_ignored(hass, _capture_async_converse):
+    """Entity-registry updates that can't change the vocabulary don't rebuild."""
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {"PumpeAn": ["Pumpe an"]}
+    agent = _make_agent(hass, threshold=70)
+    await agent.async_added_to_hass()
+
+    hass.bus.fire(
+        "entity_registry_updated",
+        {"action": "update", "entity_id": "light.x", "changes": {"capabilities": {}}},
+    )
+    assert not hass._scheduled_actions
+
+    hass.bus.fire(
+        "entity_registry_updated",
+        {"action": "update", "entity_id": "light.x", "changes": {"aliases": set()}},
+    )
+    assert hass._scheduled_actions
+
+    hass._scheduled_actions.clear()
+    hass.bus.fire("entity_registry_updated", {"action": "create", "entity_id": "light.y"})
+    assert hass._scheduled_actions
 
 
 @pytest.mark.asyncio
@@ -752,7 +803,7 @@ def pytest_collection_modifyitems(config, items):  # pragma: no cover
     if config.pluginmanager.hasplugin("asyncio"):
         return
     for item in items:
-        if asyncio.iscoroutinefunction(getattr(item, "function", None)):
+        if inspect.iscoroutinefunction(getattr(item, "function", None)):
             item.add_marker(pytest.mark.usefixtures("_run_async"))
 
 
@@ -764,7 +815,7 @@ def _run_async():  # pragma: no cover
 def pytest_pyfunc_call(pyfuncitem):  # pragma: no cover
     """Fallback runner: execute async test functions on a fresh loop."""
     func = pyfuncitem.obj
-    if not asyncio.iscoroutinefunction(func):
+    if not inspect.iscoroutinefunction(func):
         return None
     fn_args = {
         name: pyfuncitem.funcargs[name]
