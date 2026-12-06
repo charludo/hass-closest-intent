@@ -130,6 +130,14 @@ def test_expand_per_variant_slot_names_drop_optional_slots() -> None:
     assert slots_two == ["name", "area"]
 
 
+def test_expand_keeps_same_text_with_other_slots() -> None:
+    out = expand_pattern("({device}|{area}) an", cap=16)
+    assert [(t, slots) for (t, _, slots) in out] == [
+        (f"{SLOT_WILDCARD} an", ["device"]),
+        (f"{SLOT_WILDCARD} an", ["area"]),
+    ]
+
+
 def test_expand_preserves_case_in_display_text() -> None:
     out = expand_pattern("(Spiele|Starte) WDR (Aktuell|aktuell)", cap=16)
     displays = {d for (_, d, _) in out}

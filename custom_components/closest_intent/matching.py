@@ -265,12 +265,13 @@ def expand_pattern(
             break
 
     out = []
-    seen: set[str] = set()
+    seen: set[tuple[str, tuple[str, ...]]] = set()
     for v in variants:
         text, display_text, variant_slot_names = _finalise(v)
-        if text in seen:
+        key = (text, tuple(variant_slot_names))
+        if key in seen:
             continue
-        seen.add(text)
+        seen.add(key)
         out.append((text, display_text, variant_slot_names))
         if len(out) >= cap:
             break
