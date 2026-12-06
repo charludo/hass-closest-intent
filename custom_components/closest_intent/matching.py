@@ -599,7 +599,7 @@ def extract_slots(user_text: str, candidate: Candidate) -> list[str] | None:
             slot_end = next_span[0] if next_span else len(user)
         else:
             slot_end = len(user)
-        if next_norm and slot_end == end_pos:
+        if next_norm and not user[end_pos:slot_end].strip():
             slot_end = _split_compound(user, slot_end, next_norm.split()[0])
 
         source = user_display if indices_aligned else user

@@ -493,6 +493,19 @@ def test_extract_slots_splits_compound_before_fixed_head() -> None:
     assert extract_slots("küchenlampe an", lamp) == ["küchen"]
 
 
+def test_extract_slots_splits_compound_after_a_fixed_part() -> None:
+    """The slot after a fixed part still holds the separating space, so the
+    split must apply to a whitespace-only slot too."""
+    cand = Candidate(
+        intent="X",
+        pattern_idx=0,
+        text=f"verlängere den {SLOT_WILDCARD} timer um {SLOT_WILDCARD}",
+        slot_names=["name", "delta"],
+    )
+    assert extract_slots("verlängere den nudeltimer um 5 minuten", cand) == ["nudel", "5 minuten"]
+    assert extract_slots("verlängere den timer um 5 minuten", cand) == ["", "5 minuten"]
+
+
 def test_extract_slots_does_not_split_whole_words_or_short_modifiers() -> None:
     """Only real compounds: the fixed word on its own leaves the slot empty,
     and so does a modifier too short to be one."""
