@@ -174,6 +174,15 @@ def _async_call_later(hass, delay, action):
 ha_helpers_event.async_call_later = _async_call_later
 
 
+def _async_at_started(hass, at_start_cb):
+    """Tests run against an already-started hass: fire immediately."""
+    at_start_cb(hass)
+    return lambda: None
+
+
+_ensure_module("homeassistant.helpers.start").async_at_started = _async_at_started
+
+
 ha_helpers_entity_platform.AddEntitiesCallback = MagicMock
 ha_helpers_typing.ConfigType = dict
 ha_helpers_cv.string = str

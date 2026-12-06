@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import intent as intent_helper
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.start import async_at_started
 
 # Importable both as part of the package and as a standalone module for tests.
 try:
@@ -91,6 +92,12 @@ except ImportError:  # pragma: no cover
 _LOGGER = logging.getLogger(__name__)
 
 _REGISTRY_REBUILD_DEBOUNCE_S = 2.0
+
+# HA fires many entity-registry updates (e.g. during startup); only these
+# fields can change the vocabulary.
+_ENTITY_REGISTRY_VOCAB_FIELDS = frozenset(
+    {"aliases", "area_id", "device_id", "entity_id", "name", "original_name"}
+)
 
 _HASSIL_AGENT_ID = "conversation.home_assistant"
 
@@ -195,6 +202,8 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._builtin_intents_cache: dict[str, dict[str, list[str]]] = {}
         self._self_check_issue_ids: dict[str, str] = {}
         self._rebuild_handle = None  # async_call_later cancel handle
+        self._rebuild_task: asyncio.Task | None = None
+        self._rebuild_again = False  # a rebuild was requested while one ran
         self._unsub_listeners: list = []
 
         self._attr_unique_id = "closest_intent_agent"
@@ -209,23 +218,29 @@ class ClosestIntentAgent(conversation.ConversationEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        # During setup most entities don't exist yet, so a pool built then is
+        # incomplete, and the registries churn constantly.
+        self._unsub_listeners.append(async_at_started(self.hass, self._on_hass_started))
+
+    @callback
+    def _on_hass_started(self, _hass: HomeAssistant) -> None:
+        # A request during setup may have built a pool from the incomplete entity set.
+        self._invalidate_pools()
         default_lang = self.hass.config.language or "en"
-        create_bg_task = getattr(self.hass, "async_create_background_task", None)
-        if create_bg_task is not None:
-            create_bg_task(
-                self._async_get_pool(default_lang),
-                name=f"closest_intent.prewarm[{default_lang}]",
-            )
-        else:  # pragma: no cover - older HA / tests
-            self.hass.async_create_task(self._async_get_pool(default_lang))
+        self.hass.async_create_background_task(
+            self._async_get_pool(default_lang),
+            name=f"closest_intent.prewarm[{default_lang}]",
+        )
 
         bus = self.hass.bus
-        for event_name in (
-            "area_registry_updated",
-            "entity_registry_updated",
-            "floor_registry_updated",
-        ):
+        for event_name in ("area_registry_updated", "floor_registry_updated"):
             self._unsub_listeners.append(bus.async_listen(event_name, self._on_registry_event))
+        self._unsub_listeners.append(
+            bus.async_listen("entity_registry_updated", self._on_entity_registry_event)
+        )
+        # `conversation.reload` makes the default agent re-read custom_sentences,
+        # e.g. regenerated slot lists; the pool must follow.
+        self._unsub_listeners.append(bus.async_listen("call_service", self._on_service_call))
 
     async def async_will_remove_from_hass(self) -> None:
         for unsub in self._unsub_listeners:
@@ -234,6 +249,9 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         if self._rebuild_handle is not None:
             self._rebuild_handle()
             self._rebuild_handle = None
+        if self._rebuild_task is not None:
+            self._rebuild_task.cancel()
+            self._rebuild_task = None
         self.hass.data.get(DOMAIN, {}).get(KEY_AGENT_INSTANCES, {}).pop(self._entry_id, None)
         await super().async_will_remove_from_hass()
 
@@ -260,27 +278,60 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._fallback_agent_id = fallback_agent_id
         self._startup_self_check = startup_self_check
         # Anything affecting candidate composition invalidates the pools.
+        self._invalidate_pools()
+
+    def _invalidate_pools(self) -> None:
         self._pools.clear()
         self._builtin_intents_cache.clear()
 
     @callback
+    def _on_service_call(self, event) -> None:
+        if event.data.get("domain") == "conversation" and event.data.get("service") == "reload":
+            self._schedule_rebuild()
+
+    @callback
+    def _on_entity_registry_event(self, event) -> None:
+        if event.data["action"] == "update" and not _ENTITY_REGISTRY_VOCAB_FIELDS.intersection(
+            event.data["changes"]
+        ):
+            return
+        self._schedule_rebuild()
+
+    @callback
     def _on_registry_event(self, _event) -> None:
+        self._schedule_rebuild()
+
+    @callback
+    def _schedule_rebuild(self) -> None:
         if self._rebuild_handle is not None:
             self._rebuild_handle()  # cancels the pending call
         self._rebuild_handle = async_call_later(
-            self.hass, _REGISTRY_REBUILD_DEBOUNCE_S, self._do_debounced_rebuild
+            self.hass, _REGISTRY_REBUILD_DEBOUNCE_S, self._start_debounced_rebuild
         )
 
-    async def _do_debounced_rebuild(self, _now) -> None:
+    # A plain callback, not a coroutine function: async_call_later would run
+    # that as a tracked task, which blocks HA's startup.
+    @callback
+    def _start_debounced_rebuild(self, _now) -> None:
         self._rebuild_handle = None
-        languages = list(self._pools.keys())
-        self._pools.clear()
-        self._builtin_intents_cache.clear()
-        for lang in languages:
-            try:
-                await self._async_get_pool(lang)
-            except Exception:  # pragma: no cover
-                _LOGGER.exception("[%s] pool rebuild failed", lang)
+        if self._rebuild_task is not None and not self._rebuild_task.done():
+            self._rebuild_again = True
+            return
+        self._rebuild_task = self.hass.async_create_background_task(
+            self._rebuild_pools(), name="closest_intent.rebuild"
+        )
+
+    async def _rebuild_pools(self) -> None:
+        self._rebuild_again = True
+        while self._rebuild_again:
+            self._rebuild_again = False
+            languages = list(self._pools)
+            self._invalidate_pools()
+            for lang in languages:
+                try:
+                    await self._async_get_pool(lang)
+                except Exception:  # pragma: no cover
+                    _LOGGER.exception("[%s] pool rebuild failed", lang)
 
     def _resolve_language(self, language: str) -> str:
         """
