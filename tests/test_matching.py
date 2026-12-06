@@ -987,3 +987,34 @@ def test_score_uncovered_text_counts_the_word_a_fixed_part_starts_in() -> None:
     assert score("reset a timer for five", cand) < score("set a timer for five", cand)
     cand = f"erstelle eine erinnerung {SLOT_WILDCARD}"
     assert score("dann jetzt raus hier ist deine erinnerung erneut", cand) < 70
+
+
+def test_find_best_token_overlap_beats_fewer_dropped_words() -> None:
+    """A filler word is no reason to prefer a pattern that merely takes it in a wildcard
+    over the one that names the command."""
+    timer = Candidate(
+        intent="Timer", pattern_idx=0, text=f"set a timer for {SLOT_WILDCARD}", slot_names=["d"]
+    )
+    other = Candidate(
+        intent="Other",
+        pattern_idx=0,
+        text=f"{SLOT_WILDCARD} for {SLOT_WILDCARD}",
+        slot_names=["a", "b"],
+    )
+    resolver = Resolver(match_threshold=70)
+    for text in ("set a timer for five", "i set a timer for five", "well i set a timer for 3"):
+        best = find_best(text, [timer, other], resolver)
+        assert best is not None and best[0] is timer, text
+
+
+def test_find_best_names_the_wildcards_fixed_words_over_a_shorter_pattern() -> None:
+    play = Candidate(
+        intent="Play", pattern_idx=0, text=f"play {SLOT_WILDCARD}", slot_names=["what"]
+    )
+    by = Candidate(
+        intent="By", pattern_idx=0, text=f"music by {SLOT_WILDCARD}", slot_names=["artist"]
+    )
+    resolver = Resolver(match_threshold=70)
+    for text in ("play music by bach", "please play music by bach"):
+        best = find_best(text, [play, by], resolver)
+        assert best is not None and best[0] is by, text
