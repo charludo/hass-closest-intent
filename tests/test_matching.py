@@ -5,6 +5,7 @@ Unit tests for the pure-Python matching logic.
 from __future__ import annotations
 
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(
@@ -645,6 +646,37 @@ def test_extract_slots_two_slots() -> None:
         slot_names=["tag", "stunde"],
     )
     assert extract_slots("wetter am freitag um 12 uhr", cand) == ["freitag", "12"]
+
+
+def test_extract_slots_keeps_the_punctuation_of_the_value() -> None:
+    """Matching ignores punctuation, but the value is cut from what was said:
+    "8:30" as "8 30" is no time for whatever reads it next."""
+    cand = Candidate(
+        intent="X", pattern_idx=0, text=f"erinnere mich {SLOT_WILDCARD}", slot_names=["text"]
+    )
+    assert extract_slots("Erinnere mich um 8:30 Uhr an den Tee.", cand) == [
+        "um 8:30 Uhr an den Tee"
+    ]
+    assert extract_slots("Erinnere mich am 3.11. an die Steuer", cand) == ["am 3.11. an die Steuer"]
+    assert extract_slots("Erinnere mich, am 3.11.", cand) == ["am 3.11."]
+    assert extract_slots("Erinnere mich um 7.", cand) == ["um 7."]
+    assert extract_slots("Erinnere mich an Milch.", cand) == ["an Milch"]
+    cand = Candidate(
+        intent="X", pattern_idx=0, text=f"timer auf {SLOT_WILDCARD} minuten", slot_names=["d"]
+    )
+    assert extract_slots("Timer auf 3,5 Minuten!", cand) == ["3,5"]
+
+
+def test_extract_slots_keeps_a_combining_mark_at_the_edge() -> None:
+    cand = Candidate(intent="X", pattern_idx=0, text=f"spiele {SLOT_WILDCARD}", slot_names=["t"])
+    cafe = unicodedata.normalize("NFD", "Café")
+    assert extract_slots(f"Spiele {cafe}", cand) == [cafe]
+    assert extract_slots(f"Spiele {cafe} del Mar", cand) == [f"{cafe} del Mar"]
+
+
+def test_extract_slots_maps_case_folding_that_changes_length() -> None:
+    cand = Candidate(intent="X", pattern_idx=0, text=f"spiele {SLOT_WILDCARD}", slot_names=["t"])
+    assert extract_slots("Spiele İstanbul, bitte", cand) == ["İstanbul, bitte"]
 
 
 def test_build_canonical_passthrough_no_slots() -> None:
