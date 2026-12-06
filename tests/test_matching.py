@@ -194,6 +194,60 @@ def test_score_slot_proportion_penalty_for_oversized_input() -> None:
     assert score(long_user, short_fixed) < 70
 
 
+def test_score_wildcards_do_not_credit_a_long_sentence() -> None:
+    """A long sentence that merely contains the fixed words must not score
+    like the command just because the wildcards take the rest of it."""
+    around = f"{SLOT_WILDCARD} timer {SLOT_WILDCARD}"
+    after = f"timer {SLOT_WILDCARD}"
+    chatter = (
+        "oh my god timer abbrechen drink it in you ready to fly like a cheetah "
+        "or what do you think about that"
+    )
+    assert score(chatter, around) < 70
+    assert (
+        score("ich habe keine ahnung was der timer da eigentlich die ganze zeit macht", after) < 70
+    )
+
+
+def test_score_wildcards_keep_credit_for_a_command() -> None:
+    cand = f"erinnere mich {SLOT_WILDCARD}"
+    assert score("erinnere mich morgen um 10 uhr vormittags an den zahnarzt", cand) >= 90
+    cand = f"{SLOT_WILDCARD} timer auf {SLOT_WILDCARD}"
+    assert score("nudel timer auf acht minuten", cand) >= 90
+
+
+def test_score_uncovered_text_costs_points() -> None:
+    """User words outside a pattern that starts and ends with fixed text
+    count against it; one filler word still passes."""
+    cand = f"stelle einen timer auf {SLOT_WILDCARD} minuten"
+    full = score("stelle einen timer auf fünf minuten", cand)
+    filler = score("alexa stelle einen timer auf fünf minuten", cand)
+    assert full > filler >= 80
+    rambling = score(
+        "und dann hat er gesagt stelle einen timer auf fünf minuten und ist gegangen", cand
+    )
+    assert rambling < filler
+
+
+def test_find_best_keeps_the_words_a_shorter_pattern_ignores() -> None:
+    """With a leading wildcard, "<name> timer auf <duration>" accounts for the
+    name; "timer auf <duration>" leaves it out, so it must not win."""
+    cands = [
+        Candidate(
+            intent="Start", pattern_idx=0, text=f"timer auf {SLOT_WILDCARD}", slot_names=["d"]
+        ),
+        Candidate(
+            intent="Start",
+            pattern_idx=1,
+            text=f"{SLOT_WILDCARD} timer auf {SLOT_WILDCARD}",
+            slot_names=["label", "d"],
+        ),
+    ]
+    res = find_best("nudel timer auf acht minuten", cands, Resolver(match_threshold=70))
+    assert res is not None
+    assert res[0].pattern_idx == 1
+
+
 def test_score_slot_pattern_allows_multi_token_slot_value() -> None:
     """Legitimate multi-word slot fills (e.g. ``"wohn zimmern"``) must still pass."""
     cand = f"test zwei im {SLOT_WILDCARD}"

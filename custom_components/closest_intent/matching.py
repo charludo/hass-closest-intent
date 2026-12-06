@@ -291,23 +291,37 @@ def score(
     return max(ts, r)
 
 
-def _slot_credit(slot_text: str, slot_name: str | None, resolver: Resolver | None) -> int:
-    """How well ``slot_text`` matches the slot's known list values."""
-    if not slot_text:
-        return 0
+# A wildcard (a slot without known values) takes whatever lies between the
+# fixed parts, so a long sentence that merely contains a pattern's fixed words
+# would score like the command. A candidate's wildcards together earn full
+# credit up to this many words, proportionally less beyond.
+_WILDCARD_FULL_CREDIT_WORDS = 8
+_UNCOVERED_WORD_PENALTY = 15
+
+
+def _known_values(slot_name: str | None, resolver: Resolver | None) -> list[str]:
     if resolver is None or not slot_name:
-        return 100
-    values = resolver.slot_values.get(slot_name)
-    if not values:
-        return 100
-    best = 0
-    for v in values:
-        r = int(fuzz.ratio(slot_text, _normalise(v)))
-        if r > best:
-            best = r
-            if best >= 100:
-                break
-    return best
+        return []
+    return resolver.slot_values.get(slot_name, [])
+
+
+def _best_value_ratio(slot_text: str, values: list[str]) -> int:
+    return max(int(fuzz.ratio(slot_text, _normalise(v))) for v in values)
+
+
+def _uncovered_texts(
+    parts: list[str], aligned: list[tuple[int, int, int, int]], user_norm: str
+) -> list[str]:
+    """User text before a leading fixed part and after a trailing one; a slot
+    there would have taken it."""
+    if not aligned:
+        return []
+    texts = []
+    if parts[0].strip() and aligned[0][0] == 0:
+        texts.append(user_norm[: aligned[0][1]])
+    if parts[-1].strip() and aligned[-1][0] == len(parts) - 1:
+        texts.append(user_norm[aligned[-1][2] :])
+    return texts
 
 
 def _slotted_score(
@@ -358,7 +372,17 @@ def _slotted_score(
     numerator = sum(sc for _, _, _, sc in aligned)
     n_segments = len(aligned) + len(missing_segments)
 
+    for text in _uncovered_texts(parts, aligned, user_norm):
+        words = len(text.split())
+        if words:
+            # A filler word ("okay, ...") costs little, half a sentence a lot.
+            weight = max(1, words // 2)
+            n_segments += weight
+            numerator += weight * max(0, 100 - _UNCOVERED_WORD_PENALTY * words)
+
     seen: set[tuple[int, int]] = set()
+    wildcards = 0
+    wildcard_words = 0
     n_slots = len(parts) - 1
     for k in range(n_slots):
         left = 0
@@ -378,7 +402,19 @@ def _slotted_score(
         if right > left:
             slot_text = user_norm[left:right].strip()
             slot_name = slot_names[k] if slot_names and k < len(slot_names) else None
-            numerator += _slot_credit(slot_text, slot_name, resolver)
+            if not slot_text:
+                continue
+            values = _known_values(slot_name, resolver)
+            if values:
+                numerator += _best_value_ratio(slot_text, values)
+            else:
+                wildcards += 1
+                wildcard_words += len(slot_text.split())
+
+    wildcard_credit = 100 * wildcards
+    if wildcard_words > _WILDCARD_FULL_CREDIT_WORDS:
+        wildcard_credit = wildcard_credit * _WILDCARD_FULL_CREDIT_WORDS // wildcard_words
+    numerator += wildcard_credit
 
     if n_segments <= 0:
         return 0
