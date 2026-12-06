@@ -966,3 +966,24 @@ def test_score_uncovered_text_never_lifts_a_weak_match() -> None:
     weak = score("thrae", cand)
     assert weak < 70
     assert score("zero thrae", cand) <= weak
+
+
+def test_score_uncovered_text_ignores_the_fragment_of_a_misheard_word() -> None:
+    """The "x" of "shoppinglistx" is no dropped word of its own."""
+    cand = f"set {SLOT_WILDCARD} on my shoppinglist"
+    exact = score("set milk on my shoppinglist", cand)
+    assert score("set milk on my shoppinglistx", cand) == exact
+
+
+def test_extract_slots_value_is_cut_at_a_word_end() -> None:
+    cand = Candidate(intent="X", pattern_idx=0, text=f"ist {SLOT_WILDCARD} aus", slot_names=["d"])
+    assert extract_slots("ist zu spät", cand) == ["zu"]
+    cand = Candidate(intent="X", pattern_idx=0, text=f"mach {SLOT_WILDCARD} an", slot_names=["d"])
+    assert extract_slots("mach lampe dran", cand) == ["lampe dran"]
+
+
+def test_score_uncovered_text_counts_the_word_a_fixed_part_starts_in() -> None:
+    cand = f"set a timer for {SLOT_WILDCARD}"
+    assert score("reset a timer for five", cand) < score("set a timer for five", cand)
+    cand = f"erstelle eine erinnerung {SLOT_WILDCARD}"
+    assert score("dann jetzt raus hier ist deine erinnerung erneut", cand) < 70
