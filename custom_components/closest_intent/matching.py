@@ -590,12 +590,31 @@ def extract_slots(user_text: str, candidate: Candidate) -> list[str] | None:
             slot_end = next_span[0] if next_span else len(user)
         else:
             slot_end = len(user)
+        if next_norm and slot_end == end_pos:
+            slot_end = _split_compound(user, slot_end, next_norm.split()[0])
 
         source = user_display if indices_aligned else user
         captured.append(source[end_pos:slot_end].strip())
         cursor = slot_end
 
     return captured
+
+
+_COMPOUND_MIN_HEAD = 4
+_COMPOUND_MIN_MODIFIER = 3
+
+
+def _split_compound(user: str, pos: int, head: str) -> int:
+    """End of an otherwise empty slot at ``pos``: when the word there is a
+    compound ending in the next fixed word ``head``, the slot is its modifier."""
+    if len(head) < _COMPOUND_MIN_HEAD:
+        return pos
+    word_end = user.find(" ", pos)
+    word = user[pos:] if word_end == -1 else user[pos:word_end]
+    modifier_len = len(word) - len(head)
+    if word.endswith(head) and modifier_len >= _COMPOUND_MIN_MODIFIER:
+        return pos + modifier_len
+    return pos
 
 
 def build_canonical(
