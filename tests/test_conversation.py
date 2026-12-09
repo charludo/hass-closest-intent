@@ -410,6 +410,60 @@ async def test_registry_change_triggers_rebuild(hass, _capture_async_converse):
 
 
 @pytest.mark.asyncio
+async def test_rebuild_keeps_serving_the_old_pool_until_the_new_one_is_built(
+    hass, _capture_async_converse
+):
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {
+        "Test_Area": ["Test zwei im {area}"],
+    }
+    hass.data[DOMAIN][KEY_CONVERSATION_LISTS] = {"area": {"values": ["Wohnzimmer"]}}
+    agent = _make_agent(hass, threshold=70)
+    old_pool = await agent._async_get_pool("de")
+
+    collect = agent._async_collect_ha_intents_data
+    release = asyncio.Event()
+
+    async def slow_collect(language):
+        await release.wait()
+        return await collect(language)
+
+    agent._async_collect_ha_intents_data = slow_collect
+    hass.data[DOMAIN][KEY_CONVERSATION_LISTS]["area"]["values"] = ["Küche"]
+    rebuild = asyncio.ensure_future(agent._rebuild_pools())
+    await asyncio.sleep(0)
+
+    assert await asyncio.wait_for(agent._async_get_pool("de"), timeout=1) is old_pool
+    release.set()
+    await rebuild
+    assert agent._pools["de"][0].slot_values["area"] == ["Küche"]
+
+
+@pytest.mark.asyncio
+async def test_failed_rebuild_keeps_the_old_pool_and_retries_once(hass, _capture_async_converse):
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {
+        "Test_Area": ["Test zwei im {area}"],
+    }
+    hass.data[DOMAIN][KEY_CONVERSATION_LISTS] = {"area": {"values": ["Wohnzimmer"]}}
+    agent = _make_agent(hass, threshold=70)
+    await agent._async_get_pool("de")
+    old_pool = await agent._async_get_pool("en")
+    collect = agent._async_collect_ha_intents_data
+
+    async def collect_failing_for_en(language):
+        if language == "en":
+            raise RuntimeError("collect failed")
+        return await collect(language)
+
+    agent._async_collect_ha_intents_data = collect_failing_for_en
+    await agent._rebuild_pools()
+    assert agent._pools["en"] is old_pool
+    assert len(hass._scheduled_actions) == 1
+    hass._scheduled_actions.clear()
+    await agent._rebuild_pools()
+    assert not hass._scheduled_actions
+
+
+@pytest.mark.asyncio
 async def test_conversation_reload_triggers_rebuild(hass, _capture_async_converse):
     """`conversation.reload` (new custom_sentences lists) rebuilds the pool;
     other service calls don't."""
