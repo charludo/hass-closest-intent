@@ -671,8 +671,8 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         matched_text = user_input.text
         t0 = time.perf_counter()
         try:
-            detail, _, matched_text = self._match_in_pools(
-                user_input.text, resolver, user_candidates, combined
+            detail, _, matched_text = await self.hass.async_add_executor_job(
+                self._match_in_pools, user_input.text, resolver, user_candidates, combined
             )
         except Exception:  # pragma: no cover
             _LOGGER.exception("match: unexpected error for %r", user_input.text)
@@ -967,8 +967,8 @@ class ClosestIntentAgent(conversation.ConversationEntity):
                 _LOGGER.exception("parse[%s]: builtin override build failed", language)
 
         t0 = time.perf_counter()
-        detail, pool_used, matched_text = self._match_in_pools(
-            sentence, resolver, user_candidates, combined
+        detail, pool_used, matched_text = await self.hass.async_add_executor_job(
+            self._match_in_pools, sentence, resolver, user_candidates, combined
         )
         match_ms = (time.perf_counter() - t0) * 1000.0
 
