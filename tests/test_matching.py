@@ -517,11 +517,11 @@ def test_candidate_pool_length_bound_drops_only_candidates_that_cannot_match() -
     pool = CandidatePool(Candidate(intent="A", pattern_idx=0, text=t) for t in texts)
     for user in ["licht an", "schalte das licht im wohnzimmer an", "x"]:
         for threshold in (1, 50, 70, 100):
-            kept = {c.text for c in pool.fixed_within_length_bound(len(user), threshold)}
+            kept = {c.text for c in pool.fixed[pool.fixed_length_window(len(user), threshold)]}
             for text in texts:
                 if text not in kept:
                     assert score(user, text) < threshold
-    assert len(pool.fixed_within_length_bound(1, 70)) < len(texts)
+    assert len(pool.fixed[pool.fixed_length_window(1, 70)]) < len(texts)
 
 
 def test_extract_slots_returns_empty_for_no_slots() -> None:

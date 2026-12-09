@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import bisect
 import functools
-import itertools
 import logging
 import re
 import unicodedata
@@ -829,7 +828,8 @@ class CandidatePool:
         self.fixed = sorted(
             (c for c in self.candidates if len(c.parts) == 1), key=lambda c: len(c.fixed_text)
         )
-        self.fixed_lengths = [len(c.fixed_text) for c in self.fixed]
+        self.fixed_texts = [c.fixed_text for c in self.fixed]
+        self.fixed_lengths = [len(text) for text in self.fixed_texts]
 
     def __iter__(self) -> Iterator[Candidate]:
         return iter(self.candidates)
@@ -837,18 +837,28 @@ class CandidatePool:
     def __len__(self) -> int:
         return len(self.candidates)
 
-    def fixed_within_length_bound(self, user_len: int, threshold: int) -> list[Candidate]:
+    def fixed_length_window(self, user_len: int, threshold: int) -> slice:
         """The slot-less candidates short or long enough to reach ``threshold``: a similarity
         of at least ``t`` needs ``(200 - t) * shorter >= t * longer``."""
         if threshold <= 0:
-            return self.fixed
+            return slice(None)
         shortest = -(-threshold * user_len // (200 - threshold))
         longest = (200 - threshold) * user_len // threshold
-        return self.fixed[
-            bisect.bisect_left(self.fixed_lengths, shortest) : bisect.bisect_right(
-                self.fixed_lengths, longest
-            )
-        ]
+        return slice(
+            bisect.bisect_left(self.fixed_lengths, shortest),
+            bisect.bisect_right(self.fixed_lengths, longest),
+        )
+
+
+def _fixed_scores(user_norm: str, texts: list[str], threshold: int) -> dict[int, int]:
+    """Index to score of the slot-less ``texts`` that reach ``threshold``."""
+    scores: dict[int, int] = {}
+    for scorer in (fuzz.token_sort_ratio, fuzz.ratio):
+        for _, similarity, i in process.extract(
+            user_norm, texts, scorer=scorer, score_cutoff=threshold, limit=None
+        ):
+            scores[i] = max(scores.get(i, 0), int(similarity))
+    return scores
 
 
 def find_best(
@@ -857,9 +867,12 @@ def find_best(
     """Highest-scoring candidate above ``resolver.match_threshold``, or ``None``."""
     threshold = resolver.match_threshold
     pool = candidates if isinstance(candidates, CandidatePool) else CandidatePool(candidates)
-    in_bound = pool.fixed_within_length_bound(len(_normalise(user_text)), threshold)
-    scored: list[tuple[Candidate, int]] = []
-    for c in itertools.chain(in_bound, pool.slotted):
+    user_norm = _normalise(user_text)
+    window = pool.fixed_length_window(len(user_norm), threshold)
+    fixed = pool.fixed[window]
+    fixed_scores = _fixed_scores(user_norm, pool.fixed_texts[window], threshold)
+    scored = [(fixed[i], s) for i, s in sorted(fixed_scores.items())]
+    for c in pool.slotted:
         s = candidate_score(user_text, c, resolver)
         if s >= threshold:
             scored.append((c, s))
@@ -872,7 +885,6 @@ def find_best(
     if len(contenders) == 1:
         return contenders[0]
 
-    user_norm = _normalise(user_text)
     user_tokens = user_norm.split()
 
     def _stats(cs: tuple[Candidate, int]) -> tuple[int, int, int, int]:
