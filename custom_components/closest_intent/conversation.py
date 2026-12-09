@@ -46,6 +46,7 @@ try:
     )
     from .matching import (
         Candidate,
+        CandidatePool,
         Resolver,
         build_canonical,
         candidate_score,
@@ -82,6 +83,7 @@ except ImportError:  # pragma: no cover
     )
     from matching import (  # type: ignore
         Candidate,
+        CandidatePool,
         Resolver,
         build_canonical,
         candidate_score,
@@ -195,10 +197,11 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         # Per-language pools: built lazily on first request for that
         # language. A user with multiple Assist pipelines in different
         # languages gets a fresh pool for each one.
-        # Tuple is (resolver, user_candidates, builtin_candidates).
-        # Builtins are kept separate so we can fall back to them only when
-        # the user pool produces no match.
-        self._pools: dict[str, tuple[Resolver, list[Candidate], list[Candidate]]] = {}
+        # Tuple is (resolver, user_candidates, builtin_candidates, combined):
+        # the candidates of both, indexed for matching.
+        self._pools: dict[
+            str, tuple[Resolver, list[Candidate], list[Candidate], CandidatePool]
+        ] = {}
         self._pool_locks: dict[str, asyncio.Lock] = {}
         self._resolved_lang_cache: dict[str, str] = {}
         self._builtin_intents_cache: dict[str, dict[str, list[str]]] = {}
@@ -371,7 +374,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
 
     async def _async_get_pool(
         self, language: str
-    ) -> tuple[Resolver, list[Candidate], list[Candidate]]:
+    ) -> tuple[Resolver, list[Candidate], list[Candidate], CandidatePool]:
         language = self._resolve_language(language)
         cached = self._pools.get(language)
         if cached is not None:
@@ -401,7 +404,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         if self._startup_self_check:
             try:
                 clashes = await self.hass.async_add_executor_job(
-                    self._self_check, language, pool[0], pool[1], pool[2]
+                    self._self_check, language, pool[0], pool[1], pool[3]
                 )
             except Exception:  # pragma: no cover
                 _LOGGER.exception("[%s] self-check raised", language)
@@ -537,7 +540,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         ha_expansion_rules: dict[str, str],
         user_intents: dict[str, list[str]],
         builtin_intents: dict[str, list[str]],
-    ) -> tuple[Resolver, list[Candidate], list[Candidate]]:
+    ) -> tuple[Resolver, list[Candidate], list[Candidate], CandidatePool]:
         resolver = self._build_resolver(language, ha_slot_lists, ha_expansion_rules)
         resolver.match_threshold = self._threshold
         resolver.slot_resolution_threshold = self._threshold
@@ -565,7 +568,12 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             self._include_builtins,
             sorted(self._builtin_allowlist) if self._builtin_allowlist else None,
         )
-        return (resolver, user_candidates, builtin_candidates)
+        return (
+            resolver,
+            user_candidates,
+            builtin_candidates,
+            CandidatePool(user_candidates + builtin_candidates),
+        )
 
     def _expand_intents(
         self,
@@ -654,17 +662,17 @@ class ClosestIntentAgent(conversation.ConversationEntity):
     ) -> conversation.ConversationResult:
         language = user_input.language or self.hass.config.language or "en"
         try:
-            resolver, user_candidates, builtin_candidates = await self._async_get_pool(language)
+            resolver, user_candidates, _, combined = await self._async_get_pool(language)
         except Exception:  # pragma: no cover
             _LOGGER.exception("[%s] failed to build pool", language)
-            resolver, user_candidates, builtin_candidates = Resolver(), [], []
+            resolver, user_candidates, combined = Resolver(), [], CandidatePool([])
 
         forwarded_text = user_input.text
         matched_text = user_input.text
         t0 = time.perf_counter()
         try:
             detail, _, matched_text = self._match_in_pools(
-                user_input.text, resolver, user_candidates, builtin_candidates
+                user_input.text, resolver, user_candidates, combined
             )
         except Exception:  # pragma: no cover
             _LOGGER.exception("match: unexpected error for %r", user_input.text)
@@ -735,7 +743,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self,
         text: str,
         resolver: Resolver,
-        candidates: list[Candidate],
+        candidates: CandidatePool,
     ) -> tuple[Candidate, list[str], int, str] | None:
         """Match ``text`` against ``candidates`` and resolve slots.
 
@@ -772,11 +780,10 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         text: str,
         resolver: Resolver,
         user_candidates: list[Candidate],
-        builtin_candidates: list[Candidate],
+        combined: CandidatePool,
     ) -> tuple[tuple[Candidate, list[str], int, str] | None, str | None, str]:
-        """Match against user + builtin pools as one. Returns the match, the
+        """Match against user + builtin pools as one (``combined``). Returns the match, the
         pool it came from (for diagnostics) and the part of ``text`` matched."""
-        combined = user_candidates + builtin_candidates
         if not combined:
             return None, None, text
         detail, matched_text = self._match_preferring_leading(text, resolver, combined)
@@ -790,7 +797,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self,
         text: str,
         resolver: Resolver,
-        candidates: list[Candidate],
+        candidates: CandidatePool,
     ) -> tuple[tuple[Candidate, list[str], int, str] | None, str]:
         """The whole of ``text``, unless its first sentences alone match better
         and clearly: halfway from the threshold to 100. Speech that follows a
@@ -808,7 +815,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self,
         user_text: str,
         skip: Candidate,
-        candidates: list[Candidate],
+        candidates: CandidatePool,
         resolver: Resolver,
     ) -> tuple[Candidate, list[str], int] | None:
         """Highest-scoring same-intent slot-bearing sibling whose slots extract."""
@@ -833,7 +840,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         language: str,
         resolver: Resolver,
         user_candidates: list[Candidate],
-        builtin_candidates: list[Candidate],
+        combined: CandidatePool,
     ) -> list[dict]:
         """
         For each user candidate, feed its own canonical form back through the matcher.
@@ -841,7 +848,6 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         """
         if not user_candidates:
             return []
-        combined = user_candidates + builtin_candidates
         sc_resolver = Resolver(
             expansion_rules=resolver.expansion_rules,
             slot_values={},
@@ -941,7 +947,9 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         in the response, regardless of threshold or tie-break ordering.
         """
         try:
-            resolver, user_candidates, builtin_candidates = await self._async_get_pool(language)
+            resolver, user_candidates, builtin_candidates, combined = await self._async_get_pool(
+                language
+            )
         except Exception:
             _LOGGER.exception("parse[%s]: pool build failed", language)
             return {
@@ -954,12 +962,13 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         if include_builtins and not builtin_candidates:
             try:
                 builtin_candidates = await self._async_get_builtin_override(language, resolver)
+                combined = CandidatePool(user_candidates + builtin_candidates)
             except Exception:
                 _LOGGER.exception("parse[%s]: builtin override build failed", language)
 
         t0 = time.perf_counter()
         detail, pool_used, matched_text = self._match_in_pools(
-            sentence, resolver, user_candidates, builtin_candidates
+            sentence, resolver, user_candidates, combined
         )
         match_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -1188,7 +1197,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             out["intent_filter"] = intent_filter
         if include_exposure:
             out["exposure"] = self._exposure_diagnostic()
-        for lang, (resolver, user_candidates, builtin_candidates) in self._pools.items():
+        for lang, (resolver, user_candidates, builtin_candidates, _) in self._pools.items():
             effective_builtins = builtin_overrides.get(lang) if builtin_overrides else None
             if effective_builtins is None:
                 effective_builtins = builtin_candidates

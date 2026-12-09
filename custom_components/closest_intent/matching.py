@@ -12,7 +12,9 @@ and captured slot text gets fuzz-resolved against the slot list
 
 from __future__ import annotations
 
+import bisect
 import functools
+import itertools
 import logging
 import re
 import unicodedata
@@ -817,13 +819,47 @@ def candidate_score(user_text: str, candidate: Candidate, resolver: Resolver) ->
     return s
 
 
+class CandidatePool:
+    """The candidates of one pool, indexed for ``find_best``: those without slots sorted by
+    the length of their text, so that the ones whose length allows a match are one range."""
+
+    def __init__(self, candidates: Iterable[Candidate]) -> None:
+        self.candidates = list(candidates)
+        self.slotted = [c for c in self.candidates if len(c.parts) > 1]
+        self.fixed = sorted(
+            (c for c in self.candidates if len(c.parts) == 1), key=lambda c: len(c.fixed_text)
+        )
+        self.fixed_lengths = [len(c.fixed_text) for c in self.fixed]
+
+    def __iter__(self) -> Iterator[Candidate]:
+        return iter(self.candidates)
+
+    def __len__(self) -> int:
+        return len(self.candidates)
+
+    def fixed_within_length_bound(self, user_len: int, threshold: int) -> list[Candidate]:
+        """The slot-less candidates short or long enough to reach ``threshold``: a similarity
+        of at least ``t`` needs ``(200 - t) * shorter >= t * longer``."""
+        if threshold <= 0:
+            return self.fixed
+        shortest = -(-threshold * user_len // (200 - threshold))
+        longest = (200 - threshold) * user_len // threshold
+        return self.fixed[
+            bisect.bisect_left(self.fixed_lengths, shortest) : bisect.bisect_right(
+                self.fixed_lengths, longest
+            )
+        ]
+
+
 def find_best(
     user_text: str, candidates: Iterable[Candidate], resolver: Resolver
 ) -> tuple[Candidate, int] | None:
     """Highest-scoring candidate above ``resolver.match_threshold``, or ``None``."""
     threshold = resolver.match_threshold
+    pool = candidates if isinstance(candidates, CandidatePool) else CandidatePool(candidates)
+    in_bound = pool.fixed_within_length_bound(len(_normalise(user_text)), threshold)
     scored: list[tuple[Candidate, int]] = []
-    for c in candidates:
+    for c in itertools.chain(in_bound, pool.slotted):
         s = candidate_score(user_text, c, resolver)
         if s >= threshold:
             scored.append((c, s))

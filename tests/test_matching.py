@@ -15,6 +15,7 @@ sys.path.insert(
 from const import SLOT_WILDCARD  # type: ignore  # noqa: E402
 from matching import (  # type: ignore  # noqa: E402
     Candidate,
+    CandidatePool,
     Resolver,
     build_canonical,
     candidate_score,
@@ -509,6 +510,18 @@ def test_find_best_picks_highest() -> None:
 def test_find_best_below_threshold() -> None:
     cands = [Candidate(intent="A", pattern_idx=0, text="hallo welt")]
     assert find_best("purple banana", cands, Resolver(match_threshold=70)) is None
+
+
+def test_candidate_pool_length_bound_drops_only_candidates_that_cannot_match() -> None:
+    texts = ["an", "licht an", "schalte das licht an", "schalte bitte das licht im wohnzimmer an"]
+    pool = CandidatePool(Candidate(intent="A", pattern_idx=0, text=t) for t in texts)
+    for user in ["licht an", "schalte das licht im wohnzimmer an", "x"]:
+        for threshold in (1, 50, 70, 100):
+            kept = {c.text for c in pool.fixed_within_length_bound(len(user), threshold)}
+            for text in texts:
+                if text not in kept:
+                    assert score(user, text) < threshold
+    assert len(pool.fixed_within_length_bound(1, 70)) < len(texts)
 
 
 def test_extract_slots_returns_empty_for_no_slots() -> None:

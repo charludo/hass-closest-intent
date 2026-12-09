@@ -192,7 +192,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             builtin_overrides: dict | None = None
             if include_builtins:
                 builtin_overrides = {}
-                for lang, (resolver, _, _) in agent._pools.items():
+                for lang, (resolver, *_) in agent._pools.items():
                     try:
                         builtin_overrides[lang] = await agent._async_get_builtin_override(
                             lang, resolver
