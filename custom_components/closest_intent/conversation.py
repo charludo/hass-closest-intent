@@ -209,6 +209,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._rebuild_handle = None  # async_call_later cancel handle
         self._rebuild_task: asyncio.Task | None = None
         self._rebuild_again = False  # a rebuild was requested while one ran
+        self._last_rebuild_failed = False
         self._unsub_listeners: list = []
 
         self._attr_unique_id = "closest_intent_agent"
@@ -330,13 +331,16 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._rebuild_again = True
         while self._rebuild_again:
             self._rebuild_again = False
-            languages = list(self._pools)
-            self._invalidate_pools()
-            for lang in languages:
+            failed = False
+            for lang in list(self._pools):
                 try:
-                    await self._async_get_pool(lang)
-                except Exception:  # pragma: no cover
+                    await self._async_get_pool(lang, rebuild=True)
+                except Exception:
                     _LOGGER.exception("[%s] pool rebuild failed", lang)
+                    failed = True
+            if failed and not self._last_rebuild_failed:
+                self._schedule_rebuild()
+            self._last_rebuild_failed = failed
 
     def _resolve_language(self, language: str) -> str:
         """
@@ -373,16 +377,18 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         )
 
     async def _async_get_pool(
-        self, language: str
+        self, language: str, *, rebuild: bool = False
     ) -> tuple[Resolver, list[Candidate], list[Candidate], CandidatePool]:
+        """The pool of ``language``. A ``rebuild`` builds a new one beside the current one,
+        which keeps serving until the new one replaces it."""
         language = self._resolve_language(language)
         cached = self._pools.get(language)
-        if cached is not None:
+        if cached is not None and not rebuild:
             return cached
         lock = self._pool_locks.setdefault(language, asyncio.Lock())
         async with lock:
             cached = self._pools.get(language)
-            if cached is not None:
+            if cached is not None and not rebuild:
                 return cached
             (
                 ha_slot_lists,
