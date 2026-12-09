@@ -181,6 +181,15 @@ class Candidate:
     HA's downstream capture-name (CAPTURE in the pattern) is its own concern.
     """
 
+    fixed_text: str = field(init=False, repr=False, compare=False)
+    """``text`` without the slot positions, for scoring."""
+
+    parts: list[str] = field(init=False, repr=False, compare=False)
+    """The fixed parts of ``text`` around the slot positions."""
+
+    def __post_init__(self) -> None:
+        self.fixed_text, self.parts = _fixed_text_and_parts(self.text)
+
     @property
     def has_slots(self) -> bool:
         return bool(self.slot_names)
@@ -283,6 +292,10 @@ def _normalise(s: str) -> str:
     return _normalise_with_offsets(s)[0]
 
 
+def _fixed_text_and_parts(text: str) -> tuple[str, list[str]]:
+    return _collapse_spaces(text.replace(SLOT_WILDCARD, " ")), text.split(SLOT_WILDCARD)
+
+
 def _collapse_spaces(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
@@ -351,22 +364,32 @@ def score(
 
     Two regimes, picked by whether the candidate contains slot positions.
     """
-    user_norm = _normalise(user_text)
-    cand_stripped = _collapse_spaces(candidate_text.replace(SLOT_WILDCARD, " "))
+    fixed_text, parts = _fixed_text_and_parts(candidate_text)
+    return _score(user_text, fixed_text, parts, resolver, slot_names)
 
-    if SLOT_WILDCARD in candidate_text:
-        if not cand_stripped:
+
+def _score(
+    user_text: str,
+    fixed_text: str,
+    parts: list[str],
+    resolver: Resolver | None,
+    slot_names: list[str] | None,
+) -> int:
+    user_norm = _normalise(user_text)
+
+    if len(parts) > 1:
+        if not fixed_text:
             return 0
         return _slotted_score(
-            candidate_text.split(SLOT_WILDCARD),
+            parts,
             user_norm,
             _words_as_said(user_text),
             slot_names=slot_names,
             resolver=resolver,
         )
 
-    ts = int(fuzz.token_sort_ratio(user_norm, cand_stripped))
-    r = int(fuzz.ratio(user_norm, cand_stripped))
+    ts = int(fuzz.token_sort_ratio(user_norm, fixed_text))
+    r = int(fuzz.ratio(user_norm, fixed_text))
     return max(ts, r)
 
 
@@ -662,9 +685,8 @@ def _slotted_score(
 def _dropped_word_count(candidate: Candidate, user_norm: str) -> int:
     if not candidate.has_slots:
         return 0
-    parts = candidate.text.split(SLOT_WILDCARD)
-    aligned = _align_parts(parts, user_norm)
-    return sum(len(text.split()) for text in _uncovered_texts(parts, aligned, user_norm))
+    aligned = _align_parts(candidate.parts, user_norm)
+    return sum(len(text.split()) for text in _uncovered_texts(candidate.parts, aligned, user_norm))
 
 
 _FIND_BEST_TIEBREAK_BAND = 15
@@ -715,7 +737,7 @@ def _known_words(candidate: Candidate, captured: list[str] | None, resolver: Res
     shift the comparison unevenly between candidates. Wildcard slots add nothing and don't stop
     the list values beside them from counting ("wecker werktags um 7" is "wecker {tag} {text}"
     more than "wecker {text}")."""
-    parts = candidate.text.split(SLOT_WILDCARD)
+    parts = candidate.parts
     values = [_normalise(value) for value in captured or []]
     ratios = [
         _list_ratio(value, name, resolver)
@@ -786,7 +808,7 @@ def _slot_spans_sentence_end(
 
 def candidate_score(user_text: str, candidate: Candidate, resolver: Resolver) -> int:
     """``score`` minus the penalty for a slot spanning a sentence end."""
-    s = score(user_text, candidate.text, resolver, slot_names=candidate.slot_names)
+    s = _score(user_text, candidate.fixed_text, candidate.parts, resolver, candidate.slot_names)
     if s < resolver.match_threshold or not candidate.has_slots:
         return s
     sentences = split_sentences(user_text)
@@ -840,8 +862,15 @@ def find_best(
 
     def _key(item: tuple[tuple[Candidate, int], tuple[int, int, int, int]]) -> tuple[int, ...]:
         (candidate, score), (absent, empty, overlap, dropped) = item
-        fixed = _collapse_spaces(candidate.text.replace(SLOT_WILDCARD, " "))
-        return (absent, empty, overlap_rank(overlap), dropped, -overlap, -score, -len(fixed))
+        return (
+            absent,
+            empty,
+            overlap_rank(overlap),
+            dropped,
+            -overlap,
+            -score,
+            -len(candidate.fixed_text),
+        )
 
     return min(stats, key=_key)[0]
 
@@ -973,7 +1002,7 @@ def _slot_spans(
     if not candidate.has_slots:
         return []
 
-    parts = candidate.text.split(SLOT_WILDCARD)
+    parts = candidate.parts
     if len(parts) - 1 != len(candidate.slot_names):
         return None
 
