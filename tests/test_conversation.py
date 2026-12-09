@@ -575,7 +575,7 @@ async def test_builtin_allowlist_picks_specific_intents(hass, _capture_async_con
     )
     await agent.async_added_to_hass()
 
-    _, _, builtin_candidates = agent._pools["de"]
+    _, _, builtin_candidates, _ = agent._pools["de"]
     seen_intents = {c.intent for c in builtin_candidates}
     assert seen_intents == {"HassTurnOn", "HassGetWeather"}
 
