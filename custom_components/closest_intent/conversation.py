@@ -206,6 +206,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._resolved_lang_cache: dict[str, str] = {}
         self._builtin_intents_cache: dict[str, dict[str, list[str]]] = {}
         self._self_check_issue_ids: dict[str, str] = {}
+        self._self_check_inputs: dict[str, tuple] = {}
         self._rebuild_handle = None  # async_call_later cancel handle
         self._rebuild_task: asyncio.Task | None = None
         self._rebuild_again = False  # a rebuild was requested while one ran
@@ -408,15 +409,34 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             self._builtin_intents_cache[language] = builtin_intents
 
         if self._startup_self_check:
-            try:
-                clashes = await self.hass.async_add_executor_job(
-                    self._self_check, language, pool[0], pool[1], pool[3]
-                )
-            except Exception:  # pragma: no cover
-                _LOGGER.exception("[%s] self-check raised", language)
-                clashes = []
-            self._publish_self_check_issue(language, clashes)
+            # Most rebuilds come from entities appearing or vanishing (one per timer),
+            # which only changes slot values; the self-check ignores those but costs seconds.
+            inputs = await self.hass.async_add_executor_job(
+                self._self_check_inputs_of, pool[1], pool[3]
+            )
+            if self._self_check_inputs.get(language) != inputs:
+                try:
+                    clashes = await self.hass.async_add_executor_job(
+                        self._self_check, language, pool[0], pool[1], pool[3]
+                    )
+                except Exception:  # pragma: no cover
+                    _LOGGER.exception("[%s] self-check raised", language)
+                    clashes = []
+                else:
+                    self._self_check_inputs[language] = inputs
+                self._publish_self_check_issue(language, clashes)
         return pool
+
+    def _self_check_inputs_of(
+        self, user_candidates: list[Candidate], combined: CandidatePool
+    ) -> tuple:
+        return (
+            len(user_candidates),
+            tuple(map(repr, combined)),
+            self._threshold,
+            self._effective_slot_threshold,
+            self._slot_extraction,
+        )
 
     def _find_default_agent(self):
         get_agent = getattr(conversation, "async_get_agent", None)

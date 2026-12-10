@@ -851,6 +851,57 @@ async def test_self_check_disabled(
 
 
 @pytest.mark.asyncio
+async def test_self_check_skipped_when_only_slot_values_change(
+    hass, _capture_async_converse, _issue_registry_state, monkeypatch
+):
+    """Entities coming and going (one per timer) change slot values only: no new self-check."""
+    slot_lists = {"name": ["Lampe"]}
+    user_intents = {"IntentA": ["Foo bar"], "IntentB": ["Foo bar"], "Schalten": ["schalte {name}"]}
+
+    async def _fake_collect(self, language):
+        return (dict(slot_lists), {}, dict(user_intents), {})
+
+    monkeypatch.setattr(ClosestIntentAgent, "_async_collect_ha_intents_data", _fake_collect)
+    runs = []
+    original = ClosestIntentAgent._self_check
+
+    def _counting(self, *args):
+        runs.append(args[0])
+        return original(self, *args)
+
+    monkeypatch.setattr(ClosestIntentAgent, "_self_check", _counting)
+
+    agent = _make_agent(hass, threshold=70, startup_self_check=True)
+    await agent._async_get_pool("de")
+    issue = _find_self_check_issue(_issue_registry_state)
+    assert runs == ["de"] and issue is not None
+
+    slot_lists["name"] = ["Lampe", "Timer 5 Minuten"]
+    await agent._async_get_pool("de", rebuild=True)
+    assert runs == ["de"]
+    assert _find_self_check_issue(_issue_registry_state) == issue
+
+
+@pytest.mark.asyncio
+async def test_self_check_reruns_when_sentences_change(
+    hass, _capture_async_converse, _issue_registry_state, monkeypatch
+):
+    user_intents = {"IntentA": ["Foo bar"], "IntentB": ["Foo bar"]}
+
+    async def _fake_collect(self, language):
+        return ({}, {}, dict(user_intents), {})
+
+    monkeypatch.setattr(ClosestIntentAgent, "_async_collect_ha_intents_data", _fake_collect)
+    agent = _make_agent(hass, threshold=70, startup_self_check=True)
+    await agent._async_get_pool("de")
+    assert _find_self_check_issue(_issue_registry_state) is not None
+
+    del user_intents["IntentB"]
+    await agent._async_get_pool("de", rebuild=True)
+    assert _find_self_check_issue(_issue_registry_state) is None
+
+
+@pytest.mark.asyncio
 async def test_region_language_resolves_to_base_variant(hass, monkeypatch):
     """
     A region variant like ``en-AU`` must resolve to the supported intents variant (``en``)
