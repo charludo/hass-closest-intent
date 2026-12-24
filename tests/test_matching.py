@@ -24,6 +24,7 @@ from matching import (  # type: ignore  # noqa: E402
     find_best,
     leading_parts,
     score,
+    slot_captures,
     split_sentences,
 )
 
@@ -1073,3 +1074,10 @@ def test_find_best_clipped_command_beats_a_pattern_around_a_stray_word() -> None
     )
     best = find_best("on the kitchen light", [around, on], Resolver(match_threshold=70))
     assert best is not None and best[0] is on
+
+
+def test_slot_captures_name_the_capture_or_fall_back_to_the_list() -> None:
+    assert slot_captures("{timer_label:label} um {text}") == [
+        ("timer_label", "label"),
+        ("text", "text"),
+    ]

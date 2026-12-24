@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover
 
 _LOGGER = logging.getLogger(__name__)
 
-_SLOT_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::[a-zA-Z_][a-zA-Z0-9_]*)?\}")
+_SLOT_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::([a-zA-Z_][a-zA-Z0-9_]*))?\}")
 _RULE_RE = re.compile(r"<([a-zA-Z_][a-zA-Z0-9_]*)>")
 # Innermost groups only: splitting a group that holds another one would cut at the inner ``|``.
 _ALT_RE = re.compile(r"\(([^()\[\]]+)\)")
@@ -1130,6 +1130,12 @@ def build_canonical(
         out.append(value)
         out.append(parts[i + 1])
     return _normalise_keepcase("".join(out))
+
+
+def slot_captures(pattern: str, resolver: Resolver | None = None) -> list[tuple[str, str]]:
+    if resolver is not None:
+        pattern = resolver.inline_rules(pattern)
+    return [(m.group(1), m.group(2) or m.group(1)) for m in _SLOT_RE.finditer(pattern)]
 
 
 def expand_intents(
