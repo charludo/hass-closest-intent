@@ -22,6 +22,7 @@ from .const import (
     CONF_SLOT_EXTRACTION,
     CONF_SLOT_THRESHOLD,
     CONF_STARTUP_SELF_CHECK,
+    CONF_STT_CANDIDATE_SEPARATOR,
     CONF_THRESHOLD,
     DEFAULT_EXPANSION_CAP,
     DEFAULT_FALLBACK_AGENT,
@@ -131,6 +132,11 @@ def _build_schema(
                     "select that intent. Raises a repair issue if clashes are found."
                 ),
             ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_STT_CANDIDATE_SEPARATOR,
+                default=defaults.get(CONF_STT_CANDIDATE_SEPARATOR) or "",
+                description="STT candidate separator. Leave empty to match as one sentence.",
+            ): selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
             vol.Required(
                 CONF_INCLUDE_BUILTINS,
                 default=defaults.get(CONF_INCLUDE_BUILTINS, DEFAULT_INCLUDE_BUILTINS),

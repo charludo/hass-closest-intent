@@ -142,6 +142,7 @@ def _make_agent(
     slot_extraction: bool = True,
     fallback_agent_id: str = "conversation.home_assistant",
     startup_self_check: bool = DEFAULT_STARTUP_SELF_CHECK,
+    stt_candidate_separator: str | None = None,
     follow_up: FollowUpConfig | None = None,
 ) -> ClosestIntentAgent:
     return ClosestIntentAgent(
@@ -155,6 +156,7 @@ def _make_agent(
         slot_extraction=slot_extraction,
         fallback_agent_id=fallback_agent_id,
         startup_self_check=startup_self_check,
+        stt_candidate_separator=stt_candidate_separator,
         follow_up=follow_up,
         entry_id="TESTENTRY",
     )
@@ -1058,14 +1060,18 @@ def clock(monkeypatch) -> list[float]:
     return now
 
 
-async def _follow_up_agent(hass, **overrides) -> ClosestIntentAgent:
+async def _follow_up_agent(hass, stt_candidate_separator=None, **overrides) -> ClosestIntentAgent:
     hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = _FOLLOW_UP_INTENTS
     hass.data[DOMAIN][KEY_CONVERSATION_LISTS] = {
         "timer_label": {"values": ["Nudel", "Tee"]},
         "when": {"values": ["heute", "morgen"]},
         "area": {"values": ["Küche", "Bad"]},
     }
-    agent = _make_agent(hass, follow_up=_follow_up_config(**overrides))
+    agent = _make_agent(
+        hass,
+        stt_candidate_separator=stt_candidate_separator,
+        follow_up=_follow_up_config(**overrides),
+    )
     await agent.async_added_to_hass()
     return agent
 
@@ -1570,6 +1576,74 @@ async def test_invalid_follow_up_config_is_logged_and_left_out(hass, converse, c
     broken = {"s": AnswerSet("s", (Answer(("ja",), "x"),), intent="Nope", language="de")}
     await _follow_up_agent(hass, answer_sets=broken)
     assert "answer set s: unknown intent Nope" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_without_a_separator_the_text_is_one_sentence(hass, _capture_async_converse):
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {"PumpeAn": ["Pumpe an"]}
+    agent = _make_agent(hass)
+    await agent.async_added_to_hass()
+
+    await agent.async_process(_conversation_input("pumpr an\nPumpe an"))
+    assert _capture_async_converse["text"] == "pumpr an\nPumpe an"
+
+
+@pytest.mark.asyncio
+async def test_the_best_scoring_stt_candidate_wins(hass, _capture_async_converse):
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {
+        "PumpeAn": ["Pumpe an"],
+        "LichtAn": ["Licht an"],
+    }
+    agent = _make_agent(hass, stt_candidate_separator="\n")
+    await agent.async_added_to_hass()
+
+    await agent.async_process(_conversation_input("pumpr ann\nlicht an\npump"))
+    assert _capture_async_converse["text"] == "Licht an"
+
+
+@pytest.mark.asyncio
+async def test_an_equal_score_keeps_the_earlier_stt_candidate(hass, _capture_async_converse):
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = {
+        "PumpeAn": ["Pumpe an"],
+        "LichtAn": ["Licht an"],
+    }
+    agent = _make_agent(hass, stt_candidate_separator="\n")
+    await agent.async_added_to_hass()
+
+    await agent.async_process(_conversation_input("Licht an\nPumpe an"))
+    assert _capture_async_converse["text"] == "Licht an"
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_agent_gets_only_the_first_stt_candidate(hass, converse, clock):
+    agent = await _follow_up_agent(hass, stt_candidate_separator="\n")
+    agent._fallback_agent_id = "conversation.fallback"
+    converse.responses["erzähl einen witz"] = _error_response()
+    await agent.async_process(_conversation_input("erzähl einen witz\nerzähl mir einen witz"))
+    assert converse.texts[-2:] == ["erzähl einen witz", "erzähl einen witz"]
+
+
+@pytest.mark.asyncio
+async def test_a_stt_candidate_can_answer_a_follow_up(hass, converse, clock):
+    agent = await _follow_up_agent(hass, stt_candidate_separator="\n")
+    await _ask_which_timer(agent, converse)
+
+    await agent.async_process(
+        _conversation_input("den dee timer\nden tee timer", satellite_id=SATELLITE)
+    )
+    assert converse.texts[-1] == "Verlängere den Tee Timer um 5 Minuten"
+
+
+@pytest.mark.asyncio
+async def test_a_stt_candidate_can_continue_a_reply(hass, converse, clock):
+    agent = await _follow_up_agent(hass, stt_candidate_separator="\n")
+    converse.reply("Wie ist das Wetter heute", "Weather", {"when": "heute"})
+    await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+
+    await agent.async_process(_conversation_input("und morgen\nim morgen", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "Wie ist das Wetter morgen"
 
 
 # Allow tests to run without the pytest-asyncio plugin

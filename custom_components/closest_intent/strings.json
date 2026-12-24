@@ -13,7 +13,8 @@
           "include_builtins": "Include built-in intents",
           "builtin_allowlist": "Built-in intent allowlist",
           "fallback_agent": "Fallback conversation agent",
-          "startup_self_check": "Startup self-check"
+          "startup_self_check": "Startup self-check",
+          "stt_candidate_separator": "STT candidate separator"
         },
         "data_description": {
           "threshold": "Minimum fuzzy-match score (0-100). Higher = stricter. Below this, the original text is forwarded unchanged to the fallback agent.",
@@ -24,7 +25,8 @@
           "include_builtins": "Also fuzzy-match against Home Assistant's built-in intents (HassTurnOn etc.). Off by default; prefer the allowlist below.",
           "builtin_allowlist": "Specific built-in intent names to always consider, even when the include-builtins toggle above is off.",
           "fallback_agent": "Agent consulted only if no intent matches and Hassil also fails. Default is Hassil itself (i.e. no fallback). Set to an LLM agent if you want one.",
-          "startup_self_check": "On startup, verify that each custom intent's perfect-input still routes to itself. Raises a repair issue if clashes are found. Recommended on."
+          "startup_self_check": "On startup, verify that each custom intent's perfect-input still routes to itself. Raises a repair issue if clashes are found. Recommended on.",
+          "stt_candidate_separator": "Separates the speech-to-text candidates that the engine reports in one transcript, best first. Each candidate is matched and the best match wins. In the UI press Enter for a newline. Leave empty to treat the transcript as one sentence."
         }
       }
     },
@@ -46,7 +48,8 @@
           "include_builtins": "Include built-in intents",
           "builtin_allowlist": "Built-in intent allowlist",
           "fallback_agent": "Fallback conversation agent",
-          "startup_self_check": "Startup self-check"
+          "startup_self_check": "Startup self-check",
+          "stt_candidate_separator": "STT candidate separator"
         },
         "data_description": {
           "threshold": "Minimum fuzzy-match score (0-100). Higher = stricter. Below this, the original text is forwarded unchanged to the fallback agent.",
@@ -57,7 +60,8 @@
           "include_builtins": "Also fuzzy-match against Home Assistant's built-in intents (HassTurnOn etc.). Off by default; prefer the allowlist below.",
           "builtin_allowlist": "Specific built-in intent names to always consider, even when the include-builtins toggle above is off.",
           "fallback_agent": "Agent consulted only if no intent matches and Hassil also fails. Default is Hassil itself (i.e. no fallback). Set to an LLM agent if you want one.",
-          "startup_self_check": "On startup, verify that each custom intent's perfect-input still routes to itself. Raises a repair issue if clashes are found. Recommended on."
+          "startup_self_check": "On startup, verify that each custom intent's perfect-input still routes to itself. Raises a repair issue if clashes are found. Recommended on.",
+          "stt_candidate_separator": "Separates the speech-to-text candidates that the engine reports in one transcript, best first. Each candidate is matched and the best match wins. In the UI press Enter for a newline. Leave empty to treat the transcript as one sentence."
         }
       }
     }

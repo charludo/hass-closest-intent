@@ -28,6 +28,7 @@ CONF_BUILTIN_ALLOWLIST = "builtin_allowlist"
 CONF_SLOT_EXTRACTION = "slot_extraction"
 CONF_FALLBACK_AGENT = "fallback_agent"
 CONF_STARTUP_SELF_CHECK = "startup_self_check"
+CONF_STT_CANDIDATE_SEPARATOR = "stt_candidate_separator"
 
 DEFAULT_THRESHOLD = 70
 DEFAULT_EXPANSION_CAP = 16
