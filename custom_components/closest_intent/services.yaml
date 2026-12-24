@@ -107,7 +107,7 @@ expect:
     reprompt:
       name: Reprompt
       description: >-
-        Spoken once when the answer matches nothing, with the expectation kept. Without it, a missed answer ends the expectation.
+        Spoken once when the answer matches nothing, with the expectation kept. Without a reprompt or with answers.reask off, a missed answer ends the expectation.
       required: false
       selector:
         text:

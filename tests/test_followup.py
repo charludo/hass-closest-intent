@@ -203,6 +203,11 @@ def test_a_miss_reasks_once_then_ends() -> None:
     assert (second.action, second.outcome) == (Action.END, "miss")
 
 
+def test_a_miss_ends_at_once_when_reasking_is_off() -> None:
+    turn = _plan(_asked(), "blablabla xyz", config=_config(answers_reask=False))
+    assert (turn.action, turn.outcome) == (Action.END, "miss")
+
+
 def test_a_miss_without_reprompt_text_ends() -> None:
     assert _plan(_asked(reprompt=None), "blablabla xyz").action is Action.END
 

@@ -52,7 +52,7 @@ def test_full_config_is_parsed() -> None:
                     "answers": [{"sentences": ["{timer_label:label}"], "command": "x {label}"}],
                 }
             },
-            "answers": {"reopen_mic": False},
+            "answers": {"reopen_mic": False, "reask": False},
             "confirm_below": 85,
             "confirm": {
                 "phrase": {"de": "Meintest du {sentence}?"},
@@ -76,6 +76,7 @@ def test_full_config_is_parsed() -> None:
     assert (owned.intent, owned.language) == ("TimerExtend", "de")
     assert owned.answers[0].command == "x {label}"
     assert not config.answers_reopen_mic
+    assert not config.answers_reask
     assert config.confirm_below == 85
     assert config.confirm_phrases["Light"]["de"] == "Licht {area}?"
     assert not config.confirm_intents.allows("Delete")

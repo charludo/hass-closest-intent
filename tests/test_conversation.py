@@ -1132,6 +1132,15 @@ async def test_a_missed_answer_reasks_once(hass, converse, clock):
 
 
 @pytest.mark.asyncio
+async def test_a_missed_answer_ends_at_once_when_reasking_is_off(hass, converse, clock):
+    agent = await _follow_up_agent(hass, answers_reask=False)
+    await _ask_which_timer(agent, converse)
+    result = await agent.async_process(_conversation_input("xyzzy plugh", satellite_id=SATELLITE))
+    assert result.response.speech == {}
+    assert not result.continue_conversation
+
+
+@pytest.mark.asyncio
 async def test_a_cancel_word_ends_the_answer_with_an_empty_response(hass, converse, clock):
     agent = await _follow_up_agent(hass)
     await _ask_which_timer(agent, converse)
