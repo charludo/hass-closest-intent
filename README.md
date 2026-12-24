@@ -213,7 +213,7 @@ Installing from the Marketplace requires HomeAssistant 2026.11 or newer.
 
 ### ⚙️ Configuration
 
-The integration can be set up entirely in the UI (**Settings** -> **Devices & services** -> **Add integration** -> **Closest Intent**) or via `configuration.yaml`. Both paths accept the same options. UI options override YAML on a per-key basis, clearing them in the UI falls back to YAML.
+The integration can be set up entirely in the UI (**Settings** -> **Devices & services** -> **Add integration** -> **Closest Intent**) or via `configuration.yaml`. Both paths accept the same options, except for the [follow-up turns](#-follow-up-turns), which are YAML only. UI options override YAML on a per-key basis, clearing them in the UI falls back to YAML.
 
 #### Options
 
@@ -228,6 +228,7 @@ The integration can be set up entirely in the UI (**Settings** -> **Devices & se
 | `slot_extraction` | `true` | Extract slot values from the user's speech and substitute them into the canonical sentence. Disable to make the integration only correct slot-less phrases. (Why would you do this though, this is the best part!)|
 | `fallback_agent` | `conversation.home_assistant` | Agent consulted if no match for the canonical sentence is found. Default is Hassil itself, i.e. "no fallback". Set to an LLM agent if you want one. |
 | `startup_self_check` | `true` | After the candidate pool is built, feed every custom intent's own canonical form back through the matcher. Any intent whose perfect input does not route to itself is reported as a HomeAssistant repair issue. Useful for spotting two intents that shadow each other. Disable if the repair issue is noisy. |
+| `stt_candidate_separator` | unset | Set this when the speech-to-text engine puts several STT candidates of one utterance, best first, into the transcript text, separated by this string (e.g. `"\n"` in YAML). Every STT candidate is matched against and the best-scoring one above `threshold` wins. If none matches, only the first STT candidate goes to the `fallback_agent`. Unset, the text is always assumed to be one sentence/candidate. |
 
 #### YAML configuration
 
@@ -242,7 +243,130 @@ closest_intent:
   slot_extraction: true
   fallback_agent: conversation.home_assistant
   startup_self_check: true
+  stt_candidate_separator:
 ```
+
+&#160;
+
+### 💬 Follow-up turns - Experimental
+
+"Turns" are you and your voice assistant taking, well, turns.
+For example, say you have multiple timers running and said "extend the timer".
+With the follow-up turns feature, your voice satellite can ask you back "Which timer? You have these 3 timers: ...", and you can now simply say "the pizza timer".
+
+Other example usecases are specifying multiple items to be put on the shopping list, one after another, or asking for the weather and being able to follow up with "and tomorrow?".
+
+`closest-intent` enables these sorts of conversations since version `0.5.0`.
+However, this is still a bit experimental.
+Therefore, everything below is **off by default**, and is configured **in YAML only**.
+
+Follow-up turns are matched against an explicitly specified subset, not against all of your intent sentences.
+The exceptions are `escape_score` (optional, see below) and continuations (also see below).
+
+#### Answers
+
+```yaml
+closest_intent:
+  words:
+    en:
+      "yes": [yes, sure]
+      "no": [no]
+      cancel: [cancel, never mind]
+  answer_sets:
+    timer_choice:
+      intent: TimerExtend
+      language: en
+      answers:
+        - sentences: ["[the] {timer_label:label} [timer]"] # (4) You can then answer simply by e.g. "the pizza timer",
+          command: "Extend the {label} timer by {text}" # (5) and to Home Assistant it looks like you said "Extend the pizza timer by 5 minutes".
+
+intent_script:
+  TimerExtend:
+    reprompt: # (1) If you said "extend the timer by 5 minutes",
+      type: timer_choice # (2) then this answer_set is used for a follow-up, IF
+      text: "{% if action_response.status == 'ambiguous' %}Which timer?{% endif %}" # (3) there's multiple timers, and you get asked this question.
+```
+
+- An answer's sentences use the same syntax and slot lists as intents. A sentence may be a single slot (e.g. just `"{when}"`).
+- `{name?}` is an optional placeholder: it is filled like `{name}`, but optionally empty.
+- On no match, the `reprompt` text is spoken once. A second miss ends it. With `answers.reask: false` the first miss already ends it. Cancel words (and no words) end it at immediately.
+- `answers.reopen_mic` (default `true`) sets `continue_conversation` on the question, so satellites that support it listen again.
+
+#### Confirmation
+
+With `confirm_below`, a match scoring in `[threshold, confirm_below)` is not run. `closest-intent` asks first, and runs the canonical sentence on "yes".
+
+```yaml
+closest_intent:
+  confirm_below: 85
+  confirm:
+    phrase:
+      en: "Did you mean {sentence}?"
+    phrases: # optional, per intent
+      HassLightSet:
+        en: "Set the lights in {area}?"
+    intents: # optional: `include` or `exclude` a list of intents
+      exclude: [DeleteEverything]
+    reopen_mic: true
+```
+
+Needs `words.<lang>.yes` and `confirm.phrase.<lang>`.
+
+#### Continuation
+
+A turn starting with a lead word continues the previous reply.
+
+This allows you to e.g. ask "How is the weather?", and after hearing the answer, continue the conversation with simply "And tomorrow?".
+
+```yaml
+closest_intent:
+  continuation:
+    lead_words:
+      en: [and]
+    intents: # optional, as for `confirm`
+      include: [WeatherForecast]
+    reopen_mic: false # default, see below
+  continuations:
+    WeatherForecast:
+      - sentences: ["{when}"] # after the lead word is stripped
+        command: "What is the weather {when}"
+```
+
+`reopen_mic` here causes your satellite to not require the wakeword again for continuations.
+Effectively, this means that for a couple of seconds after giving a command, you can give another command without a wakeword, and so on.
+
+Depending on your satellites, this might either be great, or annoying (also because on many satellites, the LEDs automatically play an animation when the device ist listening, which is the case here).
+
+#### Asked by Home Assistant
+
+An automation can ask a question itself and have `closest-intent` expect the answer:
+
+```yaml
+- action: closest_intent.expect
+  data:
+    satellite: assist_satellite.living_room
+    answer_set: remind_again
+    variables: { label: "Dentist" }
+    reprompt: "Remind you again?" # optional, spoken once on a miss
+- action: assist_satellite.start_conversation
+  target: { entity_id: assist_satellite.living_room }
+  data: { start_message: "Dentist in 30 minutes. Remind you again?" }
+```
+
+#### Options and events
+
+| Option | Default | Meaning |
+| ------ | ------- | ------- |
+| `follow_up_timeout` | `12` | Seconds an expectation lives after its reply ended. |
+| `words.<lang>.yes / no / cancel` | empty | Words for confirmation and answers. `yes` and `no` work unquoted, although YAML reads them as booleans. |
+| `answer_sets.<name>` | none | `answers` (each `sentences` and `command`), optionally `intent`, `language` and `timeout` (seconds, replaces `follow_up_timeout` for expectations of this set). |
+| `answers.reopen_mic` | `true` | Keep the mic open after a question. |
+| `answers.reask` | `true` | Speak the `reprompt` once after a missed answer. Off: a miss ends the expectation. |
+| `confirm_below` | off | Upper bound of the confirmation band. |
+| `confirm.phrase.<lang>`, `confirm.phrases.<Intent>.<lang>`, `confirm.intents`, `confirm.reopen_mic` | none, none, all, `true` | See above. |
+| `continuation.lead_words.<lang>`, `continuation.intents`, `continuation.reopen_mic` | empty, all, `false` | See above. |
+| `continuations.<Intent>` | none | Short forms, same shape as answers. |
+| `escape_score` | off | See above. |
 
 &#160;
 
