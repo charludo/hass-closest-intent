@@ -405,7 +405,7 @@ def plan_follow_up(
         return _plan_answer(expectation, text, index, config, params)
     if expectation.kind is Kind.CONFIRM:
         return _plan_confirm(expectation, text, index, params)
-    return _plan_continuation(expectation, text, index, config, params)
+    return _plan_continuation(expectation, text, index, config, params, full_match)
 
 
 def _plan_answer(
@@ -452,6 +452,7 @@ def _plan_continuation(
     index: FollowUpIndex,
     config: FollowUpConfig,
     params: MatchParams,
+    full_match: Callable[[str], int | None],
 ) -> Turn:
     rest = strip_lead_word(text, index.lead_words)
     if rest is None:
@@ -464,6 +465,9 @@ def _plan_continuation(
     match = _best_allowed(rest, compiled, index.resolver, params) if compiled else None
     if compiled is None or match is None:
         return Turn(Action.RUN, "continuation", text=rest, require_match=True)
+    full = full_match(rest)
+    if full is not None and full > match[2]:
+        return Turn(Action.RUN, "switch", text=rest, require_match=True)
     answer, values = _captured_values(compiled, match, index.resolver)
     command = fill(answer.command, {**expectation.variables, **values})
     return Turn(Action.RUN, "continuation", text=command, score=match[2])
