@@ -21,6 +21,7 @@ from followup import (  # type: ignore  # noqa: E402
     expectation_for_call,
     fill,
     intent_slots_of,
+    placeholders,
     plan_follow_up,
     strip_lead_word,
 )
@@ -177,6 +178,16 @@ def test_fill_requires_every_placeholder() -> None:
     assert error.value.placeholders == {"placeholder": "z"}
 
 
+def test_optional_placeholder_fills_empty_and_collapses_whitespace() -> None:
+    assert fill("Wetter {wann?} bitte", {"wann": "morgen"}) == "Wetter morgen bitte"
+    assert fill("Wetter {wann?} bitte", {}) == "Wetter bitte"
+    assert fill("Wie windig {wann?}", {}) == "Wie windig"
+    assert fill("a  {x} b", {"x": "1"}) == "a  1 b"
+    with pytest.raises(FollowUpError):
+        fill("{x?} {y}", {})
+    assert placeholders("{x?} {y}") == {"y"}
+
+
 def test_lead_word_is_stripped_with_its_punctuation() -> None:
     lead = ("und", "und dann")
     assert strip_lead_word("Und morgen?", lead) == "morgen?"
@@ -320,6 +331,20 @@ def test_continuation_short_form_uses_the_declared_continuations() -> None:
 def test_continuation_falls_back_to_the_full_pool() -> None:
     turn = _plan(Expectation(Kind.CONTINUATION, "Light"), "und Licht an im Bad")
     assert (turn.action, turn.text, turn.require_match) == (Action.RUN, "Licht an im Bad", True)
+
+
+def test_continuation_fills_an_optional_placeholder_from_the_asking_turn_or_empty() -> None:
+    config = _config(
+        continuations={"Weather": (Answer(("wie windig",), "Wie windig ist es {when?}"),)}
+    )
+    index = _index(config)
+    assert not index.errors
+    for variables, text in (
+        ({"when": "morgen"}, "Wie windig ist es morgen"),
+        ({}, "Wie windig ist es"),
+    ):
+        expectation = Expectation(Kind.CONTINUATION, "Weather", variables=variables)
+        assert _plan(expectation, "und wie windig", config=config).text == text
 
 
 def test_a_bare_lead_word_ends() -> None:
