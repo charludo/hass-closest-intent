@@ -210,7 +210,7 @@ def build_index(
 ) -> FollowUpIndex:
     errors: list[str] = []
     words = for_language(config.words, language) or Words()
-    cancel = list(words.cancel)
+    cancel = [*words.cancel, *words.no]
 
     def compile_set(
         label: str, answers: tuple[Answer, ...], cancel: list[str], intent: str | None

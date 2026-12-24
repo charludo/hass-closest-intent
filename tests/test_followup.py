@@ -190,6 +190,11 @@ def test_cancel_word_ends_an_answer() -> None:
     assert (turn.action, turn.outcome) == (Action.END, "cancel")
 
 
+def test_a_no_word_ends_an_answer() -> None:
+    turn = _plan(_asked(), "nein")
+    assert (turn.action, turn.outcome) == (Action.END, "cancel")
+
+
 def test_a_miss_reasks_once_then_ends() -> None:
     first = _plan(_asked(), "blablabla xyz")
     assert (first.action, first.text) == (Action.SPEAK, "Welchen Timer?")
