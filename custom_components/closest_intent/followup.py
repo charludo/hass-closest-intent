@@ -47,7 +47,7 @@ SENTENCE = "sentence"
 _CANCEL = "cancel"
 _YES = "yes"
 _NO = "no"
-_PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
+_PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(\??)\}")
 _LEAD_WORD_TAIL = r"(?!\w)[\s,.:;!?-]*"
 _PUNCTUATION = " \t\n,.;:!?"
 
@@ -92,14 +92,17 @@ def intent_slots_of(
 
 
 def placeholders(template: str) -> set[str]:
-    return set(_PLACEHOLDER_RE.findall(template))
+    return {name for name, optional in _PLACEHOLDER_RE.findall(template) if not optional}
 
 
 def fill(template: str, values: Mapping[str, str]) -> str:
     missing = sorted(placeholders(template) - values.keys())
     if missing:
         raise FollowUpError("missing_variable", placeholder=missing[0])
-    return _PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], template)
+    filled = _PLACEHOLDER_RE.sub(
+        lambda m: values.get(m.group(1), "") if m.group(2) else values[m.group(1)], template
+    )
+    return " ".join(filled.split()) if "?}" in template else filled
 
 
 def strip_lead_word(text: str, lead_words: tuple[str, ...]) -> str | None:
