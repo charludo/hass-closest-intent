@@ -24,6 +24,7 @@ from .const import (
     CONF_SLOT_EXTRACTION,
     CONF_SLOT_THRESHOLD,
     CONF_STARTUP_SELF_CHECK,
+    CONF_STT_CANDIDATE_SEPARATOR,
     CONF_THRESHOLD,
     DEFAULT_EXPANSION_CAP,
     DEFAULT_FALLBACK_AGENT,
@@ -70,6 +71,7 @@ CONFIG_SCHEMA = vol.Schema(
                 vol.Optional(
                     CONF_STARTUP_SELF_CHECK, default=DEFAULT_STARTUP_SELF_CHECK
                 ): cv.boolean,
+                vol.Optional(CONF_STT_CANDIDATE_SEPARATOR, default=None): vol.Any(None, cv.string),
                 # Conversation entity to forward the canonical sentence to after a fuzzy match.
                 # Default is HA's bundled agent.
                 vol.Optional(CONF_FALLBACK_AGENT, default=DEFAULT_FALLBACK_AGENT): cv.string,

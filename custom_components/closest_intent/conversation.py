@@ -31,6 +31,7 @@ try:
         CONF_SLOT_EXTRACTION,
         CONF_SLOT_THRESHOLD,
         CONF_STARTUP_SELF_CHECK,
+        CONF_STT_CANDIDATE_SEPARATOR,
         CONF_THRESHOLD,
         DEFAULT_EXPANSION_CAP,
         DEFAULT_FALLBACK_AGENT,
@@ -83,6 +84,7 @@ except ImportError:  # pragma: no cover
         CONF_SLOT_EXTRACTION,
         CONF_SLOT_THRESHOLD,
         CONF_STARTUP_SELF_CHECK,
+        CONF_STT_CANDIDATE_SEPARATOR,
         CONF_THRESHOLD,
         DEFAULT_EXPANSION_CAP,
         DEFAULT_FALLBACK_AGENT,
@@ -164,6 +166,7 @@ async def async_setup_entry(
         slot_extraction=opt(CONF_SLOT_EXTRACTION, DEFAULT_SLOT_EXTRACTION),
         fallback_agent_id=opt(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT),
         startup_self_check=opt(CONF_STARTUP_SELF_CHECK, DEFAULT_STARTUP_SELF_CHECK),
+        stt_candidate_separator=opt(CONF_STT_CANDIDATE_SEPARATOR, None),
         follow_up=FollowUpConfig.from_dict(data),
         entry_id=entry.entry_id,
     )
@@ -196,6 +199,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
         slot_extraction=opt(CONF_SLOT_EXTRACTION, DEFAULT_SLOT_EXTRACTION),
         fallback_agent_id=opt(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT),
         startup_self_check=opt(CONF_STARTUP_SELF_CHECK, DEFAULT_STARTUP_SELF_CHECK),
+        stt_candidate_separator=opt(CONF_STT_CANDIDATE_SEPARATOR, None),
         follow_up=FollowUpConfig.from_dict(data),
     )
 
@@ -218,6 +222,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         slot_extraction: bool,
         fallback_agent_id: str,
         startup_self_check: bool = DEFAULT_STARTUP_SELF_CHECK,
+        stt_candidate_separator: str | None = None,
         follow_up: FollowUpConfig | None = None,
         entry_id: str,
     ) -> None:
@@ -231,6 +236,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._slot_extraction = slot_extraction
         self._fallback_agent_id = fallback_agent_id
         self._startup_self_check = startup_self_check
+        self._stt_candidate_separator = stt_candidate_separator or None
         self._follow_up = follow_up or FollowUpConfig()
         self._entry_id = entry_id
 
@@ -322,6 +328,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         slot_extraction: bool,
         fallback_agent_id: str,
         startup_self_check: bool = DEFAULT_STARTUP_SELF_CHECK,
+        stt_candidate_separator: str | None = None,
         follow_up: FollowUpConfig | None = None,
     ) -> None:
         self._threshold = threshold
@@ -333,6 +340,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._slot_extraction = slot_extraction
         self._fallback_agent_id = fallback_agent_id
         self._startup_self_check = startup_self_check
+        self._stt_candidate_separator = stt_candidate_separator or None
         self._clear_all()
         self._follow_up = follow_up or FollowUpConfig()
         self._store.timeout = self._follow_up.timeout
@@ -709,14 +717,24 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self, user_input: conversation.ConversationInput
     ) -> conversation.ConversationResult:
         expectation = self._use_up(self._turn_key(user_input))
+        texts = self._stt_candidates(user_input.text)
         if expectation is None:
-            reply = await self._process_text(user_input, user_input.text)
+            reply = await self._process_text(user_input, texts)
         else:
-            reply = await self._process_follow_up(user_input, expectation)
+            reply = await self._process_follow_up(user_input, expectation, texts)
         return self._arm(user_input, reply)
 
+    def _stt_candidates(self, text: str) -> list[str]:
+        if self._stt_candidate_separator is None:
+            return [text]
+        parts = [part.strip() for part in text.split(self._stt_candidate_separator)]
+        return [part for part in parts if part] or [text]
+
     async def _process_follow_up(
-        self, user_input: conversation.ConversationInput, expectation: Expectation
+        self,
+        user_input: conversation.ConversationInput,
+        expectation: Expectation,
+        texts: list[str],
     ) -> _Reply:
         language = expectation.language or user_input.language or self.hass.config.language or "en"
         key = self._turn_key(user_input)
@@ -736,30 +754,37 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             return detail[2] if detail is not None else None
 
         params = MatchParams(self._threshold, self._effective_slot_threshold, self._slot_extraction)
+
+        def plan_best() -> tuple[Turn, str]:
+            turns = [
+                plan_follow_up(expectation, text, index, self._follow_up, params, full_match)
+                for text in texts
+            ]
+            if len(turns) == 1:
+                return turns[0], texts[0]
+            scores = [
+                full_match(turn.text) if turn.score is None and turn.require_match else turn.score
+                for turn in turns
+            ]
+            best = _highest(scores)
+            return turns[best], texts[best]
+
         try:
-            turn = await self.hass.async_add_executor_job(
-                plan_follow_up,
-                expectation,
-                user_input.text,
-                index,
-                self._follow_up,
-                params,
-                full_match,
-            )
+            turn, text = await self.hass.async_add_executor_job(plan_best)
         except FollowUpError as error:
             _LOGGER.error("follow-up of %s failed: %s", expectation.kind, error)
-            turn = Turn(Action.END, "error")
+            turn, text = Turn(Action.END, "error"), texts[0]
 
         if turn.outcome == "unknown_set":
             _LOGGER.warning("answer set %s does not exist in %s", expectation.answer_set, language)
         if turn.action is Action.NORMAL:
-            reply = await self._process_text(user_input, user_input.text)
+            reply = await self._process_text(user_input, texts)
         elif turn.action is Action.RUN:
             reply = await self._process_text(
                 user_input,
-                turn.text,
+                [turn.text],
                 confirmable=False,
-                fallback_text=user_input.text if turn.require_match else None,
+                fallback_text=text if turn.require_match else None,
             )
             if turn.require_match and reply.intent is None:
                 turn = replace(turn, outcome="miss")
@@ -776,7 +801,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
     async def _process_text(
         self,
         user_input: conversation.ConversationInput,
-        text: str,
+        texts: list[str],
         *,
         confirmable: bool = True,
         fallback_text: str | None = None,
@@ -788,13 +813,14 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             _LOGGER.exception("[%s] failed to build pool", language)
             resolver, user_candidates, combined = Resolver(), [], CandidatePool([])
 
+        text = texts[0]
         forwarded_text = text
         matched_text = text
         pool = None
         t0 = time.perf_counter()
         try:
-            detail, pool, matched_text = await self.hass.async_add_executor_job(
-                self._match_in_pools, text, resolver, user_candidates, combined
+            detail, pool, matched_text, text = await self.hass.async_add_executor_job(
+                self._match_stt_candidates, texts, resolver, user_candidates, combined
             )
         except Exception:  # pragma: no cover
             _LOGGER.exception("match: unexpected error for %r", text)
@@ -1085,6 +1111,17 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         resolver.match_threshold = self._threshold
         resolver.slot_resolution_threshold = self._effective_slot_threshold
         return best_match(text, candidates, resolver, slot_extraction=self._slot_extraction)
+
+    def _match_stt_candidates(
+        self,
+        texts: list[str],
+        resolver: Resolver,
+        user_candidates: list[Candidate],
+        combined: CandidatePool,
+    ) -> tuple[tuple[Candidate, list[str], int, str] | None, str | None, str, str]:
+        found = [self._match_in_pools(text, resolver, user_candidates, combined) for text in texts]
+        best = _highest([item[0][2] if item[0] is not None else None for item in found])
+        return *found[best], texts[best]
 
     def _match_in_pools(
         self,
@@ -1478,6 +1515,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             "fallback_agent_id": self._fallback_agent_id,
             "denylist": sorted(self._denylist) if self._denylist else None,
             "startup_self_check": self._startup_self_check,
+            "stt_candidate_separator": self._stt_candidate_separator,
             "languages": {},
         }
         if intent_filter is not None:
@@ -1514,6 +1552,10 @@ class _Reply:
     intent: str | None = None
     expectation: Expectation | None = None
     ended: bool = False
+
+
+def _highest(scores: list[int | None]) -> int:
+    return max(range(len(scores)), key=lambda i: -1 if scores[i] is None else scores[i])
 
 
 def _end(user_input: conversation.ConversationInput) -> _Reply:
