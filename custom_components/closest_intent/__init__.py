@@ -39,6 +39,7 @@ from .const import (
     SERVICE_PARSE,
     VERSION,
 )
+from .followup_config import FOLLOW_UP_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,6 +69,7 @@ CONFIG_SCHEMA = vol.Schema(
                 # Conversation entity to forward the canonical sentence to after a fuzzy match.
                 # Default is HA's bundled agent.
                 vol.Optional(CONF_FALLBACK_AGENT, default=DEFAULT_FALLBACK_AGENT): cv.string,
+                **FOLLOW_UP_SCHEMA,
             }
         )
     },

@@ -54,3 +54,15 @@ PER_INTENT_CANDIDATE_CAP = 256
 # Marker substituted in for `{slot}` placeholders during pattern expansion.
 # Matched as a wildcard during scoring; mined out for slot extraction.
 SLOT_WILDCARD = "\x00slot\x00"
+
+CONF_FOLLOW_UP_TIMEOUT = "follow_up_timeout"
+CONF_WORDS = "words"
+CONF_ANSWER_SETS = "answer_sets"
+CONF_ANSWERS = "answers"
+CONF_CONFIRM_BELOW = "confirm_below"
+CONF_CONFIRM = "confirm"
+CONF_CONTINUATION = "continuation"
+CONF_CONTINUATIONS = "continuations"
+CONF_ESCAPE_SCORE = "escape_score"
+
+DEFAULT_FOLLOW_UP_TIMEOUT = 12.0
