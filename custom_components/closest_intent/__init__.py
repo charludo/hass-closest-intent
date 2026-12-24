@@ -12,6 +12,7 @@ import voluptuous as vol
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -35,10 +36,13 @@ from .const import (
     KEY_CONVERSATION_EXPANSION_RULES,
     KEY_CONVERSATION_INTENTS,
     KEY_CONVERSATION_LISTS,
+    SERVICE_CLEAR,
     SERVICE_DUMP_CANDIDATES,
+    SERVICE_EXPECT,
     SERVICE_PARSE,
     VERSION,
 )
+from .followup import FollowUpError
 from .followup_config import FOLLOW_UP_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
@@ -157,12 +161,7 @@ def _format_dump_summary(states: dict[str, dict]) -> str:
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
-    """
-    Register the developer-facing dump_candidates service.
-
-    Called once during ``async_setup``.
-    Service is a no-op until at least one config entry has been loaded.
-    """
+    """Called once during ``async_setup``."""
     if hass.services.has_service(DOMAIN, SERVICE_DUMP_CANDIDATES):
         return
 
@@ -295,3 +294,57 @@ def _async_register_services(hass: HomeAssistant) -> None:
         _parse,
         supports_response=SupportsResponse.ONLY,
     )
+
+    expect_schema = vol.Schema(
+        {
+            vol.Required("satellite"): cv.entity_id,
+            vol.Required("answer_set"): cv.string,
+            vol.Optional("variables", default=dict): {cv.string: cv.string},
+            vol.Optional("reprompt"): cv.string,
+            vol.Optional("language"): cv.string,
+            vol.Optional("entry_id"): cv.string,
+        }
+    )
+
+    async def _expect(call: ServiceCall) -> None:
+        data = expect_schema(dict(call.data))
+        agent = _get_agent(hass, data.get("entry_id"))
+        try:
+            await agent.expect(
+                data["satellite"],
+                data["answer_set"],
+                data["variables"],
+                data.get("reprompt"),
+                data.get("language"),
+            )
+        except FollowUpError as error:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key=error.key,
+                translation_placeholders=error.placeholders,
+            ) from error
+
+    hass.services.async_register(DOMAIN, SERVICE_EXPECT, _expect)
+
+    clear_schema = vol.Schema({vol.Required("key"): cv.string, vol.Optional("entry_id"): cv.string})
+
+    async def _clear(call: ServiceCall) -> None:
+        data = clear_schema(dict(call.data))
+        _get_agent(hass, data.get("entry_id")).clear(data["key"])
+
+    hass.services.async_register(DOMAIN, SERVICE_CLEAR, _clear)
+
+
+def _get_agent(hass: HomeAssistant, entry_id: str | None):
+    agents = hass.data.get(DOMAIN, {}).get(KEY_AGENT_INSTANCES, {})
+    if not agents:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_agent")
+    if entry_id is None:
+        return next(iter(agents.values()))
+    if (agent := agents.get(entry_id)) is None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="unknown_entry_id",
+            translation_placeholders={"entry_id": entry_id},
+        )
+    return agent

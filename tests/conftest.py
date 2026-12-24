@@ -44,6 +44,7 @@ ha_helpers_intent = _ensure_module("homeassistant.helpers.intent")
 ha_helpers_entity_platform = _ensure_module("homeassistant.helpers.entity_platform")
 ha_helpers_event = _ensure_module("homeassistant.helpers.event")
 ha_helpers_typing = _ensure_module("homeassistant.helpers.typing")
+ha_exceptions = _ensure_module("homeassistant.exceptions")
 ha_helpers_cv = _ensure_module("homeassistant.helpers.config_validation")
 ha_helpers_selector = _ensure_module("homeassistant.helpers.selector")
 ha_helpers_issue_registry = _ensure_module("homeassistant.helpers.issue_registry")
@@ -207,6 +208,7 @@ ha_helpers_entity_platform.AddEntitiesCallback = MagicMock
 ha_helpers_typing.ConfigType = dict
 ha_helpers_cv.string = str
 ha_helpers_cv.boolean = bool
+ha_helpers_cv.entity_id = str
 
 
 def _callback_passthrough(fn):
@@ -214,6 +216,8 @@ def _callback_passthrough(fn):
 
 
 ha_core.callback = _callback_passthrough
+ha_core.ServiceCall = object
+ha_core.ServiceResponse = dict
 
 
 class _HomeAssistant:
@@ -288,3 +292,21 @@ class _Platform:
 
 
 ha_const.Platform = _Platform
+
+
+class _SupportsResponse:
+    OPTIONAL = "optional"
+    ONLY = "only"
+
+
+ha_core.SupportsResponse = _SupportsResponse
+
+
+class _ServiceValidationError(Exception):
+    def __init__(self, *, translation_domain, translation_key, translation_placeholders=None):
+        super().__init__(translation_key)
+        self.translation_key = translation_key
+        self.translation_placeholders = translation_placeholders
+
+
+ha_exceptions.ServiceValidationError = _ServiceValidationError
