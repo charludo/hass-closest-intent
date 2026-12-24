@@ -35,6 +35,7 @@ except ImportError:  # pragma: no cover
     )
 
 _REOPEN_MIC = "reopen_mic"
+_REASK = "reask"
 
 _T = TypeVar("_T")
 
@@ -98,6 +99,7 @@ class FollowUpConfig:
     words: Mapping[str, Words] = field(default_factory=dict)
     answer_sets: Mapping[str, AnswerSet] = field(default_factory=dict)
     answers_reopen_mic: bool = True
+    answers_reask: bool = True
     confirm_below: int | None = None
     confirm_phrase: Mapping[str, str] = field(default_factory=dict)
     confirm_phrases: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
@@ -157,6 +159,7 @@ class FollowUpConfig:
                 for name, body in (data.get(CONF_ANSWER_SETS) or {}).items()
             },
             answers_reopen_mic=answers.get(_REOPEN_MIC, True),
+            answers_reask=answers.get(_REASK, True),
             confirm_below=data.get(CONF_CONFIRM_BELOW),
             confirm_phrase=dict(confirm.get("phrase") or {}),
             confirm_phrases={
@@ -227,7 +230,10 @@ FOLLOW_UP_SCHEMA: dict[Any, Any] = {
             vol.Required("answers"): _ANSWER_LIST,
         }
     },
-    vol.Optional(CONF_ANSWERS, default=dict): {vol.Optional(_REOPEN_MIC, default=True): bool},
+    vol.Optional(CONF_ANSWERS, default=dict): {
+        vol.Optional(_REOPEN_MIC, default=True): bool,
+        vol.Optional(_REASK, default=True): bool,
+    },
     vol.Optional(CONF_CONFIRM_BELOW): _PERCENT,
     vol.Optional(CONF_CONFIRM, default=dict): {
         vol.Optional("phrase", default=dict): {_LANGUAGE: str},

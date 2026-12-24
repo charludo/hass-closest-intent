@@ -393,21 +393,25 @@ def plan_follow_up(
         if score is not None and score >= config.escape_score:
             return Turn(Action.NORMAL, "escape", score=score)
     if expectation.kind is Kind.ANSWER:
-        return _plan_answer(expectation, text, index, params)
+        return _plan_answer(expectation, text, index, config, params)
     if expectation.kind is Kind.CONFIRM:
         return _plan_confirm(expectation, text, index, params)
     return _plan_continuation(expectation, text, index, config, params)
 
 
 def _plan_answer(
-    expectation: Expectation, text: str, index: FollowUpIndex, params: MatchParams
+    expectation: Expectation,
+    text: str,
+    index: FollowUpIndex,
+    config: FollowUpConfig,
+    params: MatchParams,
 ) -> Turn:
     compiled = index.answer_sets.get(expectation.answer_set or "")
     if compiled is None:
         return Turn(Action.END, "unknown_set")
     match = _best_allowed(text, compiled, index.resolver, params)
     if match is None:
-        if expectation.reprompt and not expectation.reasked:
+        if config.answers_reask and expectation.reprompt and not expectation.reasked:
             return Turn(
                 Action.SPEAK,
                 "reask",
