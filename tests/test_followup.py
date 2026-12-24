@@ -352,14 +352,24 @@ def test_a_bare_lead_word_ends() -> None:
 
 
 def test_continuation_ignores_escape() -> None:
-    def never(_: str) -> int:
-        raise AssertionError("escape does not apply")
-
     config = _config(escape_score=50)
     turn = _plan(
-        Expectation(Kind.CONTINUATION, "Weather"), "und morgen", config=config, full_match=never
+        Expectation(Kind.CONTINUATION, "Weather"),
+        "und morgen",
+        config=config,
+        full_match=lambda _: 60,
     )
-    assert turn.action is Action.RUN
+    assert (turn.outcome, turn.text) == ("continuation", "Wie ist das Wetter morgen")
+
+
+def test_continuation_gives_way_to_a_better_matching_sentence() -> None:
+    config = _config(continuations={"Weather": (Answer(("{text}",), "Wetter {text}"),)})
+    expectation = Expectation(Kind.CONTINUATION, "Weather")
+    turn = _plan(expectation, "und Licht an im Bad", config=config, full_match=lambda _: 100)
+    assert (turn.action, turn.outcome, turn.text) == (Action.RUN, "switch", "Licht an im Bad")
+    assert turn.require_match
+    turn = _plan(expectation, "und morgen", config=config, full_match=lambda _: 70)
+    assert (turn.outcome, turn.text) == ("continuation", "Wetter morgen")
 
 
 def test_reply_with_reprompt_expects_its_answer_set() -> None:
