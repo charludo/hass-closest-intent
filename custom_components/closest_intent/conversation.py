@@ -40,7 +40,6 @@ try:
         KEY_CONVERSATION_EXPANSION_RULES,
         KEY_CONVERSATION_INTENTS,
         KEY_CONVERSATION_LISTS,
-        PER_INTENT_CANDIDATE_CAP,
         SLOT_WILDCARD,
         VERSION,
     )
@@ -48,11 +47,9 @@ try:
         Candidate,
         CandidatePool,
         Resolver,
-        build_canonical,
+        best_match,
         candidate_score,
-        expand_pattern,
-        extract_slots,
-        find_best,
+        expand_intents,
         leading_parts,
     )
 except ImportError:  # pragma: no cover
@@ -77,7 +74,6 @@ except ImportError:  # pragma: no cover
         KEY_CONVERSATION_EXPANSION_RULES,
         KEY_CONVERSATION_INTENTS,
         KEY_CONVERSATION_LISTS,
-        PER_INTENT_CANDIDATE_CAP,
         SLOT_WILDCARD,
         VERSION,
     )
@@ -85,11 +81,9 @@ except ImportError:  # pragma: no cover
         Candidate,
         CandidatePool,
         Resolver,
-        build_canonical,
+        best_match,
         candidate_score,
-        expand_pattern,
-        extract_slots,
-        find_best,
+        expand_intents,
         leading_parts,
     )
 
@@ -374,7 +368,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         language = self._resolve_language(language)
         builtin_intents = self._builtin_intents_cache.get(language, {})
         return await self.hass.async_add_executor_job(
-            self._expand_intents, builtin_intents, resolver
+            expand_intents, builtin_intents, resolver, self._expansion_cap
         )
 
     async def _async_get_pool(
@@ -571,7 +565,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         resolver.match_threshold = self._threshold
         resolver.slot_resolution_threshold = self._threshold
 
-        user_candidates = self._expand_intents(user_intents, resolver)
+        user_candidates = expand_intents(user_intents, resolver, self._expansion_cap)
         if self._include_builtins:
             selected_builtins = builtin_intents
         elif self._builtin_allowlist:
@@ -582,7 +576,9 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             }
         else:
             selected_builtins = {}
-        builtin_candidates: list[Candidate] = self._expand_intents(selected_builtins, resolver)
+        builtin_candidates: list[Candidate] = expand_intents(
+            selected_builtins, resolver, self._expansion_cap
+        )
 
         _LOGGER.info(
             "[%s] built pool: %d user candidate(s) across %d intent(s), "
@@ -600,65 +596,6 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             builtin_candidates,
             CandidatePool(user_candidates + builtin_candidates),
         )
-
-    def _expand_intents(
-        self,
-        intents: dict[str, list[str]],
-        resolver: Resolver,
-    ) -> list[Candidate]:
-        """Expand ``intents`` into candidates, round-robin across sentence patterns."""
-        candidates: list[Candidate] = []
-        for intent_name, patterns in intents.items():
-            per_pattern: list[tuple[int, list[tuple[str, str, list[str]]]]] = []
-            for idx, pat in enumerate(patterns):
-                forms = list(expand_pattern(pat, self._expansion_cap, resolver=resolver))
-                if forms:
-                    per_pattern.append((idx, forms))
-            if not per_pattern:
-                continue
-
-            # Dedupe across patterns within this intent. The same text with other slots
-            # is another candidate ("{text} löschen", "{days} löschen").
-            seen: set[tuple[str, tuple[str, ...]]] = set()
-            kept = 0
-            depth = 0
-            while kept < PER_INTENT_CANDIDATE_CAP:
-                progress = False
-                for idx, forms in per_pattern:
-                    if depth >= len(forms):
-                        continue
-                    text, display_text, slot_names = forms[depth]
-                    progress = True
-                    key = (text, tuple(slot_names))
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    candidates.append(
-                        Candidate(
-                            intent=intent_name,
-                            pattern_idx=idx,
-                            text=text,
-                            display_text=display_text,
-                            slot_names=slot_names,
-                        )
-                    )
-                    kept += 1
-                    if kept >= PER_INTENT_CANDIDATE_CAP:
-                        break
-                if not progress:
-                    break
-                depth += 1
-
-            total = sum(len(forms) for _, forms in per_pattern)
-            if kept < total:
-                _LOGGER.debug(
-                    "intent %s hit cap or duplicate ceiling: kept %d of %d expansions (cap=%d)",
-                    intent_name,
-                    kept,
-                    total,
-                    PER_INTENT_CANDIDATE_CAP,
-                )
-        return candidates
 
     def _build_resolver(
         self,
@@ -771,35 +708,9 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         resolver: Resolver,
         candidates: CandidatePool,
     ) -> tuple[Candidate, list[str], int, str] | None:
-        """Match ``text`` against ``candidates`` and resolve slots.
-
-        Returns ``(candidate, captured, score, canonical)`` or ``None``. When
-        the top-scoring candidate is slot-bearing but its slots fail to
-        extract, falls back to the highest-scoring same-intent sibling whose
-        slots do extract. With ``slot_extraction=False`` slot-bearing matches
-        are skipped (passthrough).
-        """
         resolver.match_threshold = self._threshold
         resolver.slot_resolution_threshold = self._effective_slot_threshold
-        match = find_best(text, candidates, resolver)
-        if match is None:
-            return None
-        candidate, score_value = match
-
-        if candidate.has_slots:
-            if not self._slot_extraction:
-                return None
-            captured = extract_slots(text, candidate, resolver)
-            if captured is None:
-                sibling = self._best_extractable_sibling(text, candidate, candidates, resolver)
-                if sibling is None:
-                    return None
-                candidate, captured, score_value = sibling
-        else:
-            captured = []
-
-        canonical = build_canonical(candidate, captured, resolver=resolver)
-        return (candidate, captured, score_value, canonical)
+        return best_match(text, candidates, resolver, slot_extraction=self._slot_extraction)
 
     def _match_in_pools(
         self,
@@ -836,30 +747,6 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             if detail is not None and detail[2] >= bar and detail[2] > (best[2] if best else 0):
                 best, best_text = detail, part
         return best, best_text
-
-    def _best_extractable_sibling(
-        self,
-        user_text: str,
-        skip: Candidate,
-        candidates: CandidatePool,
-        resolver: Resolver,
-    ) -> tuple[Candidate, list[str], int] | None:
-        """Highest-scoring same-intent slot-bearing sibling whose slots extract."""
-        scored = sorted(
-            (
-                (candidate_score(user_text, c, resolver), c)
-                for c in candidates
-                if c is not skip and c.intent == skip.intent and c.has_slots
-            ),
-            key=lambda sc: -sc[0],
-        )
-        for s, c in scored:
-            if s < resolver.match_threshold:
-                break
-            captured = extract_slots(user_text, c, resolver)
-            if captured is not None:
-                return (c, captured, s)
-        return None
 
     def _self_check(
         self,
