@@ -8,13 +8,16 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from functools import partial
 
 from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import intent as intent_helper
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.start import async_at_started
 
 # Importable both as part of the package and as a standalone module for tests.
@@ -36,6 +39,8 @@ try:
         DEFAULT_STARTUP_SELF_CHECK,
         DEFAULT_THRESHOLD,
         DOMAIN,
+        EVENT_EXPECTATION,
+        EVENT_FOLLOW_UP,
         KEY_AGENT_INSTANCES,
         KEY_CONVERSATION_EXPANSION_RULES,
         KEY_CONVERSATION_INTENTS,
@@ -43,6 +48,22 @@ try:
         SLOT_WILDCARD,
         VERSION,
     )
+    from .followup import (
+        Action,
+        Expectation,
+        ExpectationStore,
+        FollowUpError,
+        FollowUpIndex,
+        MatchParams,
+        Turn,
+        build_index,
+        confirm_prompt,
+        expectation_after_reply,
+        expectation_for_call,
+        intent_slots_of,
+        plan_follow_up,
+    )
+    from .followup_config import FollowUpConfig
     from .matching import (
         Candidate,
         CandidatePool,
@@ -70,6 +91,8 @@ except ImportError:  # pragma: no cover
         DEFAULT_STARTUP_SELF_CHECK,
         DEFAULT_THRESHOLD,
         DOMAIN,
+        EVENT_EXPECTATION,
+        EVENT_FOLLOW_UP,
         KEY_AGENT_INSTANCES,
         KEY_CONVERSATION_EXPANSION_RULES,
         KEY_CONVERSATION_INTENTS,
@@ -77,6 +100,22 @@ except ImportError:  # pragma: no cover
         SLOT_WILDCARD,
         VERSION,
     )
+    from followup import (  # type: ignore
+        Action,
+        Expectation,
+        ExpectationStore,
+        FollowUpError,
+        FollowUpIndex,
+        MatchParams,
+        Turn,
+        build_index,
+        confirm_prompt,
+        expectation_after_reply,
+        expectation_for_call,
+        intent_slots_of,
+        plan_follow_up,
+    )
+    from followup_config import FollowUpConfig  # type: ignore
     from matching import (  # type: ignore
         Candidate,
         CandidatePool,
@@ -98,6 +137,9 @@ _ENTITY_REGISTRY_VOCAB_FIELDS = frozenset(
 )
 
 _HASSIL_AGENT_ID = "conversation.home_assistant"
+
+_SATELLITE_RESPONDING = "responding"
+_monotonic = time.monotonic
 
 
 async def async_setup_entry(
@@ -122,6 +164,7 @@ async def async_setup_entry(
         slot_extraction=opt(CONF_SLOT_EXTRACTION, DEFAULT_SLOT_EXTRACTION),
         fallback_agent_id=opt(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT),
         startup_self_check=opt(CONF_STARTUP_SELF_CHECK, DEFAULT_STARTUP_SELF_CHECK),
+        follow_up=FollowUpConfig.from_dict(data),
         entry_id=entry.entry_id,
     )
     hass.data.setdefault(DOMAIN, {}).setdefault(KEY_AGENT_INSTANCES, {})[entry.entry_id] = agent
@@ -153,6 +196,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
         slot_extraction=opt(CONF_SLOT_EXTRACTION, DEFAULT_SLOT_EXTRACTION),
         fallback_agent_id=opt(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT),
         startup_self_check=opt(CONF_STARTUP_SELF_CHECK, DEFAULT_STARTUP_SELF_CHECK),
+        follow_up=FollowUpConfig.from_dict(data),
     )
 
 
@@ -174,6 +218,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         slot_extraction: bool,
         fallback_agent_id: str,
         startup_self_check: bool = DEFAULT_STARTUP_SELF_CHECK,
+        follow_up: FollowUpConfig | None = None,
         entry_id: str,
     ) -> None:
         self.hass = hass
@@ -186,6 +231,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._slot_extraction = slot_extraction
         self._fallback_agent_id = fallback_agent_id
         self._startup_self_check = startup_self_check
+        self._follow_up = follow_up or FollowUpConfig()
         self._entry_id = entry_id
 
         # Per-language pools: built lazily on first request for that
@@ -206,6 +252,10 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._rebuild_again = False  # a rebuild was requested while one ran
         self._last_rebuild_failed = False
         self._unsub_listeners: list = []
+        self._follow_up_indexes: dict[str, FollowUpIndex] = {}
+        self._store = ExpectationStore(self._follow_up.timeout)
+        self._timers: dict[str, Callable[[], None]] = {}
+        self._watches: dict[str, Callable[[], None]] = {}
 
         self._attr_unique_id = "closest_intent_agent"
 
@@ -223,15 +273,18 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         # incomplete, and the registries churn constantly.
         self._unsub_listeners.append(async_at_started(self.hass, self._on_hass_started))
 
+    def _follow_up_languages(self) -> set[str]:
+        return {self.hass.config.language or "en", *self._follow_up.languages}
+
     @callback
     def _on_hass_started(self, _hass: HomeAssistant) -> None:
         # A request during setup may have built a pool from the incomplete entity set.
         self._invalidate_pools()
-        default_lang = self.hass.config.language or "en"
-        self.hass.async_create_background_task(
-            self._async_get_pool(default_lang),
-            name=f"closest_intent.prewarm[{default_lang}]",
-        )
+        for language in self._follow_up_languages():
+            self.hass.async_create_background_task(
+                self._async_get_pool(language),
+                name=f"closest_intent.prewarm[{language}]",
+            )
 
         bus = self.hass.bus
         for event_name in ("area_registry_updated", "floor_registry_updated"):
@@ -247,6 +300,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         for unsub in self._unsub_listeners:
             unsub()
         self._unsub_listeners.clear()
+        self._clear_all()
         if self._rebuild_handle is not None:
             self._rebuild_handle()
             self._rebuild_handle = None
@@ -268,6 +322,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         slot_extraction: bool,
         fallback_agent_id: str,
         startup_self_check: bool = DEFAULT_STARTUP_SELF_CHECK,
+        follow_up: FollowUpConfig | None = None,
     ) -> None:
         self._threshold = threshold
         self._slot_threshold = slot_threshold
@@ -278,12 +333,16 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         self._slot_extraction = slot_extraction
         self._fallback_agent_id = fallback_agent_id
         self._startup_self_check = startup_self_check
+        self._clear_all()
+        self._follow_up = follow_up or FollowUpConfig()
+        self._store.timeout = self._follow_up.timeout
         # Anything affecting candidate composition invalidates the pools.
         self._invalidate_pools()
 
     def _invalidate_pools(self) -> None:
         self._pools.clear()
         self._builtin_intents_cache.clear()
+        self._follow_up_indexes.clear()
 
     @callback
     def _on_service_call(self, event) -> None:
@@ -399,6 +458,14 @@ class ClosestIntentAgent(conversation.ConversationEntity):
                 user_intents,
                 builtin_intents,
             )
+            if self._follow_up.enabled:
+                self._follow_up_indexes[language] = await self.hass.async_add_executor_job(
+                    self._build_follow_up_index,
+                    language,
+                    pool[0],
+                    user_intents,
+                    builtin_intents,
+                )
             self._pools[language] = pool
             self._builtin_intents_cache[language] = builtin_intents
 
@@ -597,6 +664,24 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             CandidatePool(user_candidates + builtin_candidates),
         )
 
+    def _build_follow_up_index(
+        self,
+        language: str,
+        resolver: Resolver,
+        user_intents: dict[str, list[str]],
+        builtin_intents: dict[str, list[str]],
+    ) -> FollowUpIndex:
+        index = build_index(
+            self._follow_up,
+            resolver,
+            language,
+            self._expansion_cap,
+            intent_slots_of(user_intents, builtin_intents, resolver),
+        )
+        for error in index.errors:
+            _LOGGER.error("[%s] follow-up config: %s", language, error)
+        return index
+
     def _build_resolver(
         self,
         language: str,
@@ -623,6 +708,79 @@ class ClosestIntentAgent(conversation.ConversationEntity):
     async def async_process(
         self, user_input: conversation.ConversationInput
     ) -> conversation.ConversationResult:
+        expectation = self._use_up(self._turn_key(user_input))
+        if expectation is None:
+            reply = await self._process_text(user_input, user_input.text)
+        else:
+            reply = await self._process_follow_up(user_input, expectation)
+        return self._arm(user_input, reply)
+
+    async def _process_follow_up(
+        self, user_input: conversation.ConversationInput, expectation: Expectation
+    ) -> _Reply:
+        language = expectation.language or user_input.language or self.hass.config.language or "en"
+        key = self._turn_key(user_input)
+        try:
+            resolver, user_candidates, _, combined = await self._async_get_pool(language)
+        except Exception:  # pragma: no cover
+            _LOGGER.exception("[%s] failed to build pool", language)
+            self._report_follow_up(key, expectation, Turn(Action.END, "no_index"))
+            return _end(user_input)
+        index = self._follow_up_indexes.get(self._resolve_language(language))
+        if index is None:
+            self._report_follow_up(key, expectation, Turn(Action.END, "no_index"))
+            return _end(user_input)
+
+        def full_match(text: str) -> int | None:
+            detail = self._match_in_pools(text, resolver, user_candidates, combined)[0]
+            return detail[2] if detail is not None else None
+
+        params = MatchParams(self._threshold, self._effective_slot_threshold, self._slot_extraction)
+        try:
+            turn = await self.hass.async_add_executor_job(
+                plan_follow_up,
+                expectation,
+                user_input.text,
+                index,
+                self._follow_up,
+                params,
+                full_match,
+            )
+        except FollowUpError as error:
+            _LOGGER.error("follow-up of %s failed: %s", expectation.kind, error)
+            turn = Turn(Action.END, "error")
+
+        if turn.outcome == "unknown_set":
+            _LOGGER.warning("answer set %s does not exist in %s", expectation.answer_set, language)
+        if turn.action is Action.NORMAL:
+            reply = await self._process_text(user_input, user_input.text)
+        elif turn.action is Action.RUN:
+            reply = await self._process_text(
+                user_input,
+                turn.text,
+                confirmable=False,
+                fallback_text=user_input.text if turn.require_match else None,
+            )
+            if turn.require_match and reply.intent is None:
+                turn = replace(turn, outcome="miss")
+        elif turn.action is Action.FORWARD:
+            result = await self._converse(user_input, expectation.original or turn.text, turn.text)
+            reply = _Reply(result, expectation.intent)
+        elif turn.action is Action.SPEAK:
+            reply = _Reply(_speech(user_input, turn.text), expectation=turn.keep)
+        else:
+            reply = _end(user_input)
+        self._report_follow_up(key, expectation, turn)
+        return reply
+
+    async def _process_text(
+        self,
+        user_input: conversation.ConversationInput,
+        text: str,
+        *,
+        confirmable: bool = True,
+        fallback_text: str | None = None,
+    ) -> _Reply:
         language = user_input.language or self.hass.config.language or "en"
         try:
             resolver, user_candidates, _, combined = await self._async_get_pool(language)
@@ -630,40 +788,58 @@ class ClosestIntentAgent(conversation.ConversationEntity):
             _LOGGER.exception("[%s] failed to build pool", language)
             resolver, user_candidates, combined = Resolver(), [], CandidatePool([])
 
-        forwarded_text = user_input.text
-        matched_text = user_input.text
+        forwarded_text = text
+        matched_text = text
+        pool = None
         t0 = time.perf_counter()
         try:
-            detail, _, matched_text = await self.hass.async_add_executor_job(
-                self._match_in_pools, user_input.text, resolver, user_candidates, combined
+            detail, pool, matched_text = await self.hass.async_add_executor_job(
+                self._match_in_pools, text, resolver, user_candidates, combined
             )
         except Exception:  # pragma: no cover
-            _LOGGER.exception("match: unexpected error for %r", user_input.text)
+            _LOGGER.exception("match: unexpected error for %r", text)
             detail = None
         match_ms = (time.perf_counter() - t0) * 1000.0
 
+        matched_intent = None
         if detail is None:
             _LOGGER.debug(
                 "match: no candidate above threshold %d for %r, passthrough [%.1fms]",
                 self._threshold,
-                user_input.text,
+                text,
                 match_ms,
             )
         else:
             candidate, captured, score_value, canonical = detail
+            matched_intent = candidate.intent
             forwarded_text = canonical
             _LOGGER.info(
                 "match: %r -> %s (score=%d, captured=%s) [%.1fms], forwarding %r to hassil",
-                user_input.text
-                if matched_text == user_input.text
-                else f"{matched_text} [of {user_input.text}]",
+                text if matched_text == text else f"{matched_text} [of {text}]",
                 candidate.intent,
                 score_value,
                 captured,
                 match_ms,
                 canonical,
             )
+            if (
+                confirmable
+                and (
+                    asked := self._ask_to_confirm(
+                        user_input, language, detail, pool == "user", text
+                    )
+                )
+                is not None
+            ):
+                return asked
 
+        return _Reply(
+            await self._converse(user_input, fallback_text or text, forwarded_text), matched_intent
+        )
+
+    async def _converse(
+        self, user_input: conversation.ConversationInput, text: str, forwarded_text: str
+    ) -> conversation.ConversationResult:
         hassil_result = None
         try:
             hassil_result = await conversation.async_converse(
@@ -689,7 +865,7 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         try:
             return await conversation.async_converse(
                 hass=self.hass,
-                text=user_input.text,
+                text=text,
                 conversation_id=user_input.conversation_id,
                 context=user_input.context,
                 language=user_input.language,
@@ -701,6 +877,204 @@ class ClosestIntentAgent(conversation.ConversationEntity):
         except Exception:
             _LOGGER.exception("fallback agent %s failed", self._fallback_agent_id)
             return hassil_result if hassil_result is not None else _no_match(user_input)
+
+    def _ask_to_confirm(
+        self,
+        user_input: conversation.ConversationInput,
+        language: str,
+        detail: tuple[Candidate, list[str], int, str],
+        from_user: bool,
+        text: str,
+    ) -> _Reply | None:
+        index = self._follow_up_indexes.get(self._resolve_language(language))
+        if index is None:
+            return None
+        candidate, captured, score_value, canonical = detail
+        try:
+            asked = confirm_prompt(
+                self._follow_up, index, candidate, from_user, captured, score_value, canonical, text
+            )
+        except FollowUpError as error:
+            _LOGGER.error("confirming %s failed: %s", candidate.intent, error)
+            return None
+        if asked is None:
+            return None
+        question, expectation = asked
+        return _Reply(_speech(user_input, question), expectation=expectation)
+
+    def _turn_key(
+        self,
+        user_input: conversation.ConversationInput,
+        result: conversation.ConversationResult | None = None,
+    ) -> str | None:
+        conversation_id = getattr(result, "conversation_id", None) or user_input.conversation_id
+        return user_input.satellite_id or user_input.device_id or conversation_id
+
+    def _use_up(self, key: str | None) -> Expectation | None:
+        if key is None or not self._follow_up.enabled:
+            return None
+        expectation = self._store.take(key, _monotonic())
+        self._release(key)
+        if expectation is not None:
+            self._fire_expectation(key, None)
+        return expectation
+
+    def _arm(
+        self, user_input: conversation.ConversationInput, reply: _Reply
+    ) -> conversation.ConversationResult:
+        result = reply.result
+        key = self._turn_key(user_input, result)
+        if key is None or not self._follow_up.enabled:
+            return result
+        expectation = reply.expectation
+        if expectation is None and not reply.ended:
+            expectation = self._expectation_after(user_input, result, reply.intent)
+        if expectation is not None:
+            self._expect(key, expectation, user_input.satellite_id)
+            if self._follow_up.reopen_mic(expectation.kind):
+                result.continue_conversation = True
+        return result
+
+    def _expectation_after(
+        self,
+        user_input: conversation.ConversationInput,
+        result: conversation.ConversationResult,
+        matched_intent: str | None,
+    ) -> Expectation | None:
+        language = user_input.language or self.hass.config.language or "en"
+        index = self._follow_up_indexes.get(self._resolve_language(language))
+        response = result.response
+        intent = getattr(response, "intent", None)
+        intent_name = getattr(intent, "intent_type", None) or matched_intent
+        if index is None or not _has_speech(response) or _is_error_result(result):
+            return None
+        slots = {
+            name: str(slot.get("text") or slot.get("value", ""))
+            if isinstance(slot, dict)
+            else str(slot)
+            for name, slot in (getattr(intent, "slots", None) or {}).items()
+        }
+        reprompts = getattr(response, "reprompt", None) or {}
+        reprompt = next(
+            ((kind, body.get("reprompt") or "") for kind, body in reprompts.items()), None
+        )
+        try:
+            return expectation_after_reply(self._follow_up, index, intent_name, slots, reprompt)
+        except FollowUpError as error:
+            _LOGGER.error("reply of %s sets no expectation: %s", intent_name, error)
+            return None
+
+    async def expect(
+        self,
+        key: str,
+        answer_set: str,
+        variables: dict[str, str],
+        reprompt: str | None,
+        language: str | None,
+    ) -> None:
+        if not self._follow_up.enabled:
+            raise FollowUpError("follow_ups_disabled")
+        index = None
+        for candidate in [language] if language else sorted(self._follow_up_languages()):
+            await self._async_get_pool(candidate)
+            found = self._follow_up_indexes.get(self._resolve_language(candidate))
+            if found is not None and answer_set in found.answer_sets:
+                index = found
+                break
+        if index is None:
+            raise FollowUpError("unknown_answer_set", name=answer_set)
+        expectation = expectation_for_call(index, answer_set, variables, reprompt, language)
+        self._expect(key, expectation, key)
+
+    def _clear_all(self) -> None:
+        for key in {*self._store.keys(), *self._timers, *self._watches}:
+            self.clear(key)
+
+    def clear(self, key: str) -> None:
+        expectation = self._store.clear(key)
+        self._release(key)
+        if expectation is not None:
+            self._fire_expectation(key, None)
+
+    def _expect(self, key: str, expectation: Expectation, satellite_id: str | None) -> None:
+        self._release(key)
+        replying = False
+        if satellite_id is not None:
+            state = self.hass.states.get(satellite_id)
+            replying = getattr(state, "state", None) == _SATELLITE_RESPONDING
+            self._watches[key] = async_track_state_change_event(
+                self.hass, [satellite_id], partial(self._on_satellite_state, key)
+            )
+        self._store.set(key, expectation, _monotonic(), replying=replying)
+        self._schedule_expiry(key)
+        self._fire_expectation(key, expectation)
+
+    @callback
+    def _on_satellite_state(self, key: str, event) -> None:
+        new_state, old_state = event.data.get("new_state"), event.data.get("old_state")
+        if getattr(new_state, "state", None) == _SATELLITE_RESPONDING:
+            self._store.start_reply(key)
+            self._cancel_timer(key)
+            self._fire_expectation(key, self._store.peek(key))
+        elif getattr(old_state, "state", None) == _SATELLITE_RESPONDING:
+            self._store.end_reply(key, _monotonic())
+            self._schedule_expiry(key)
+            self._fire_expectation(key, self._store.peek(key))
+            if (unwatch := self._watches.pop(key, None)) is not None:
+                unwatch()
+
+    def _schedule_expiry(self, key: str) -> None:
+        self._cancel_timer(key)
+        deadline = self._store.deadline(key)
+        if deadline is not None and deadline != float("inf"):
+            self._timers[key] = async_call_later(
+                self.hass, max(0.0, deadline - _monotonic()), partial(self._on_expired, key)
+            )
+
+    @callback
+    def _on_expired(self, key: str, _now) -> None:
+        self._timers.pop(key, None)
+        expectation = self._store.clear(key)
+        self._release(key)
+        if expectation is not None:
+            self._fire_expectation(key, None)
+
+    def _cancel_timer(self, key: str) -> None:
+        if (cancel := self._timers.pop(key, None)) is not None:
+            cancel()
+
+    def _release(self, key: str) -> None:
+        self._cancel_timer(key)
+        if (unwatch := self._watches.pop(key, None)) is not None:
+            unwatch()
+
+    def _expires(self, key: str) -> float | None:
+        deadline = self._store.deadline(key)
+        if deadline is None or deadline == float("inf"):
+            return None
+        return time.time() + deadline - _monotonic()
+
+    def _fire_expectation(self, key: str, expectation: Expectation | None) -> None:
+        self.hass.bus.async_fire(
+            EVENT_EXPECTATION,
+            {
+                "key": key,
+                "kind": str(expectation.kind) if expectation else None,
+                "set": expectation.answer_set if expectation else None,
+                "expires": self._expires(key) if expectation else None,
+            },
+        )
+
+    def _report_follow_up(self, key: str | None, expectation: Expectation, turn: Turn) -> None:
+        data = {
+            "key": key,
+            "kind": str(expectation.kind),
+            "set": expectation.answer_set,
+            "score": turn.score,
+            "outcome": turn.outcome,
+        }
+        _LOGGER.debug("follow-up: %s", data)
+        self.hass.bus.async_fire(EVENT_FOLLOW_UP, data)
 
     def _match(
         self,
@@ -1132,6 +1506,33 @@ class ClosestIntentAgent(conversation.ConversationEntity):
                 "slot_values": {k: v for k, v in resolver.slot_values.items()},
             }
         return out
+
+
+@dataclass
+class _Reply:
+    result: conversation.ConversationResult
+    intent: str | None = None
+    expectation: Expectation | None = None
+    ended: bool = False
+
+
+def _end(user_input: conversation.ConversationInput) -> _Reply:
+    return _Reply(_speech(user_input, None), ended=True)
+
+
+def _speech(
+    user_input: conversation.ConversationInput, text: str | None
+) -> conversation.ConversationResult:
+    response = intent_helper.IntentResponse(language=user_input.language)
+    if text is not None:
+        response.async_set_speech(text)
+    return conversation.ConversationResult(
+        response=response, conversation_id=user_input.conversation_id
+    )
+
+
+def _has_speech(response: intent_helper.IntentResponse) -> bool:
+    return any(body.get("speech") for body in (getattr(response, "speech", None) or {}).values())
 
 
 def _is_error_result(result: conversation.ConversationResult) -> bool:

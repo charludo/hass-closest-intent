@@ -66,3 +66,6 @@ CONF_CONTINUATIONS = "continuations"
 CONF_ESCAPE_SCORE = "escape_score"
 
 DEFAULT_FOLLOW_UP_TIMEOUT = 12.0
+
+EVENT_EXPECTATION = "closest_intent_expectation"
+EVENT_FOLLOW_UP = "closest_intent_follow_up"

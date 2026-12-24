@@ -120,9 +120,10 @@ class _ConversationInput:
 
 
 class _ConversationResult:
-    def __init__(self, response=None, conversation_id=None) -> None:
+    def __init__(self, response=None, conversation_id=None, continue_conversation=False) -> None:
         self.response = response
         self.conversation_id = conversation_id
+        self.continue_conversation = continue_conversation
 
 
 async def _async_converse(*, text: str, **kwargs):
@@ -151,6 +152,12 @@ class _IntentResponse:
         self.language = language
         self.error_code = None
         self.error_message = None
+        self.speech: dict = {}
+        self.reprompt: dict = {}
+        self.intent = None
+
+    def async_set_speech(self, speech: str) -> None:
+        self.speech["plain"] = {"speech": speech, "extra_data": None}
 
     def async_set_error(self, code, message: str) -> None:
         self.error_code = code
@@ -162,16 +169,29 @@ ha_helpers_intent.IntentResponseErrorCode = _IntentResponseErrorCode
 
 
 def _async_call_later(hass, delay, action):
-    """Return a no-op cancel callable. Tests drive rebuilds explicitly."""
-    hass._scheduled_actions.append((delay, action))
+    entry = (delay, action)
+    hass._scheduled_actions.append(entry)
 
     def _cancel() -> None:
-        return None
+        if entry in hass._scheduled_actions:
+            hass._scheduled_actions.remove(entry)
 
     return _cancel
 
 
+def _async_track_state_change_event(hass, entity_ids, action):
+    entry = (list(entity_ids), action)
+    hass._state_watchers.append(entry)
+
+    def _unsub() -> None:
+        if entry in hass._state_watchers:
+            hass._state_watchers.remove(entry)
+
+    return _unsub
+
+
 ha_helpers_event.async_call_later = _async_call_later
+ha_helpers_event.async_track_state_change_event = _async_track_state_change_event
 
 
 def _async_at_started(hass, at_start_cb):

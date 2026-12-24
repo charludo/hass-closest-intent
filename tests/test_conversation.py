@@ -39,11 +39,20 @@ from const import (  # type: ignore  # noqa: E402
     KEY_CONVERSATION_LISTS,
 )
 from conversation import ClosestIntentAgent  # type: ignore  # noqa: E402
+from followup import FollowUpError  # type: ignore  # noqa: E402
+from followup_config import (  # type: ignore  # noqa: E402
+    Answer,
+    AnswerSet,
+    FollowUpConfig,
+    IntentFilter,
+    Words,
+)
 
 
 class FakeBus:
     def __init__(self) -> None:
         self.listeners: dict[str, list] = {}
+        self.events: list[tuple[str, dict]] = []
 
     def async_listen(self, event_name: str, cb):
         import contextlib
@@ -56,6 +65,9 @@ class FakeBus:
 
         return _unsub
 
+    def async_fire(self, event_name: str, data: dict) -> None:
+        self.events.append((event_name, data))
+
     def fire(self, event_name: str, data: dict | None = None) -> None:
         for cb in list(self.listeners.get(event_name, [])):
             cb(SimpleNamespace(data=data or {}, event_type=event_name))
@@ -65,8 +77,9 @@ class FakeStates:
     def __init__(self) -> None:
         self._states: dict[str, Any] = {}
 
-    def set(self, entity_id: str, friendly_name: str) -> None:
+    def set(self, entity_id: str, friendly_name: str, state: str = "idle") -> None:
         self._states[entity_id] = SimpleNamespace(
+            state=state,
             attributes={"friendly_name": friendly_name},
             name=friendly_name,
         )
@@ -105,6 +118,7 @@ def _make_hass(tmp_path: Path, language: str = "de") -> SimpleNamespace:
         states=FakeStates(),
         services=FakeServices(),
         _scheduled_actions=[],
+        _state_watchers=[],
         async_add_executor_job=_run_in_executor,
         async_create_background_task=_async_create_background_task,
     )
@@ -127,6 +141,7 @@ def _make_agent(
     slot_extraction: bool = True,
     fallback_agent_id: str = "conversation.home_assistant",
     startup_self_check: bool = DEFAULT_STARTUP_SELF_CHECK,
+    follow_up: FollowUpConfig | None = None,
 ) -> ClosestIntentAgent:
     return ClosestIntentAgent(
         hass,
@@ -139,6 +154,7 @@ def _make_agent(
         slot_extraction=slot_extraction,
         fallback_agent_id=fallback_agent_id,
         startup_self_check=startup_self_check,
+        follow_up=follow_up,
         entry_id="TESTENTRY",
     )
 
@@ -149,6 +165,7 @@ def _conversation_input(
     *,
     device_id: str | None = None,
     satellite_id: str | None = None,
+    conversation_id: str | None = None,
     extra_system_prompt: str | None = None,
 ):
     """Build a stubbed ConversationInput."""
@@ -159,6 +176,7 @@ def _conversation_input(
         language=language,
         device_id=device_id,
         satellite_id=satellite_id,
+        conversation_id=conversation_id,
         extra_system_prompt=extra_system_prompt,
     )
 
@@ -951,6 +969,585 @@ async def test_self_check_slot_sentinel_routes_back(
     await agent.async_added_to_hass()
 
     assert _issue_registry_state == {}
+
+
+SATELLITE = "assist_satellite.kitchen"
+
+_FOLLOW_UP_INTENTS = {
+    "TimerExtend": ["Verlängere den {timer_label:label} Timer um {text}"],
+    "Weather": ["Wie ist das Wetter {when}"],
+    "Light": ["Licht an in {area}"],
+}
+_TIMER_QUESTION = "Welchen Timer?"
+_TIMER_ASKED = "Verlängere den Nudel Timer um 5 Minuten"
+
+
+def _follow_up_config(**overrides) -> FollowUpConfig:
+    base = {
+        "words": {"de": Words(yes=("ja",), no=("nein",), cancel=("abbrechen",))},
+        "answer_sets": {
+            "timer_choice": AnswerSet(
+                "timer_choice",
+                (
+                    Answer(
+                        ("[den|die] {timer_label:label} [Timer]",),
+                        "Verlängere den {label} Timer um {text}",
+                    ),
+                ),
+                intent="TimerExtend",
+            ),
+            "remind_again": AnswerSet(
+                "remind_again",
+                (Answer(("ja",), "Erinnere mich in 10 Minuten nochmal an {label}"),),
+            ),
+        },
+        "confirm_phrase": {"de": "Meintest du {sentence}?"},
+        "lead_words": {"de": ("und",)},
+        "continuations": {"Weather": (Answer(("{when}",), "Wie ist das Wetter {when}"),)},
+        "continuation_intents": IntentFilter(include=frozenset({"Weather"})),
+    }
+    return FollowUpConfig(**(base | overrides))
+
+
+class _Converse:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.responses: dict[str, Any] = {}
+
+    async def __call__(self, **kwargs):
+        from homeassistant.components.conversation import ConversationResult  # type: ignore
+        from homeassistant.helpers.intent import IntentResponse  # type: ignore
+
+        self.calls.append(kwargs)
+        response = self.responses.get(kwargs["text"])
+        if response is None:
+            response = IntentResponse(language="de")
+            response.async_set_speech("ok")
+        return ConversationResult(response=response, conversation_id="conv-1")
+
+    @property
+    def texts(self) -> list[str]:
+        return [call["text"] for call in self.calls]
+
+    def reply(self, text: str, intent: str, slots: dict[str, str], reprompt=None) -> None:
+        from homeassistant.helpers.intent import IntentResponse  # type: ignore
+
+        response = IntentResponse(language="de")
+        response.async_set_speech("ok")
+        response.intent = SimpleNamespace(
+            intent_type=intent,
+            slots={name: {"value": value, "text": value} for name, value in slots.items()},
+        )
+        if reprompt is not None:
+            response.reprompt = {reprompt[0]: {"reprompt": reprompt[1], "extra_data": None}}
+        self.responses[text] = response
+
+
+@pytest.fixture
+def converse(monkeypatch) -> _Converse:
+    fake = _Converse()
+    monkeypatch.setattr("homeassistant.components.conversation.async_converse", fake)
+    return fake
+
+
+@pytest.fixture
+def clock(monkeypatch) -> list[float]:
+    now = [1000.0]
+    monkeypatch.setattr(agent_module, "_monotonic", lambda: now[0])
+    return now
+
+
+async def _follow_up_agent(hass, **overrides) -> ClosestIntentAgent:
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = _FOLLOW_UP_INTENTS
+    hass.data[DOMAIN][KEY_CONVERSATION_LISTS] = {
+        "timer_label": {"values": ["Nudel", "Tee"]},
+        "when": {"values": ["heute", "morgen"]},
+        "area": {"values": ["Küche", "Bad"]},
+    }
+    agent = _make_agent(hass, follow_up=_follow_up_config(**overrides))
+    await agent.async_added_to_hass()
+    return agent
+
+
+def _event_data(hass, name: str) -> list[dict]:
+    return [data for event, data in hass.bus.events if event == name]
+
+
+async def _ask_which_timer(agent, converse) -> Any:
+    converse.reply(
+        _TIMER_ASKED,
+        "TimerExtend",
+        {"label": "Nudel", "text": "5 Minuten"},
+        reprompt=("plain", _TIMER_QUESTION),
+    )
+    return await agent.async_process(_conversation_input(_TIMER_ASKED, satellite_id=SATELLITE))
+
+
+@pytest.mark.asyncio
+async def test_a_reprompt_expects_an_answer_from_its_set(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    asked = await _ask_which_timer(agent, converse)
+    assert asked.continue_conversation
+
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "Verlängere den Tee Timer um 5 Minuten"
+    (turn,) = _event_data(hass, "closest_intent_follow_up")
+    assert (turn["kind"], turn["set"], turn["outcome"], turn["key"]) == (
+        "answer",
+        "timer_choice",
+        "answer",
+        SATELLITE,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_answer_is_used_up_by_one_turn(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "den tee timer"
+
+
+@pytest.mark.asyncio
+async def test_an_answer_keeps_the_mic_closed_when_configured(hass, converse, clock):
+    agent = await _follow_up_agent(hass, answers_reopen_mic=False)
+    asked = await _ask_which_timer(agent, converse)
+    assert not asked.continue_conversation
+
+
+@pytest.mark.asyncio
+async def test_a_missed_answer_reasks_once(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+
+    first = await agent.async_process(_conversation_input("xyzzy plugh", satellite_id=SATELLITE))
+    assert first.response.speech["plain"]["speech"] == _TIMER_QUESTION
+    assert first.continue_conversation
+    second = await agent.async_process(_conversation_input("xyzzy plugh", satellite_id=SATELLITE))
+    assert second.response.speech == {}
+    assert second.response.error_code is None
+    assert not second.continue_conversation
+    assert "xyzzy plugh" not in converse.texts
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_word_ends_the_answer_with_an_empty_response(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+    result = await agent.async_process(_conversation_input("abbrechen", satellite_id=SATELLITE))
+    assert result.response.speech == {}
+    assert converse.texts == [_TIMER_ASKED]
+
+
+@pytest.mark.asyncio
+async def test_a_whole_command_escapes_the_expectation(hass, converse, clock):
+    agent = await _follow_up_agent(hass, escape_score=90)
+    await _ask_which_timer(agent, converse)
+    await agent.async_process(_conversation_input("Licht an in Küche", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "Licht an in Küche"
+    assert _event_data(hass, "closest_intent_follow_up")[-1]["outcome"] == "escape"
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "den tee timer"
+
+
+@pytest.mark.asyncio
+async def test_a_match_in_the_confirm_band_is_asked_about(hass, converse, clock):
+    agent = await _follow_up_agent(hass, confirm_below=95)
+    asked = await agent.async_process(
+        _conversation_input("licht an im kuche", satellite_id=SATELLITE)
+    )
+    assert asked.response.speech["plain"]["speech"] == "Meintest du Licht an in Küche?"
+    assert asked.continue_conversation
+    assert converse.calls == []
+
+    await agent.async_process(_conversation_input("jaa", satellite_id=SATELLITE))
+    assert converse.texts == ["Licht an in Küche"]
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_match_is_forwarded_as_it_was_matched(hass, converse, clock):
+    agent = await _follow_up_agent(hass, confirm_below=95)
+    agent._fallback_agent_id = "conversation.fallback"
+    converse.responses["Licht an in Küche"] = _error_response()
+    await agent.async_process(_conversation_input("licht an im kuche", satellite_id=SATELLITE))
+    await agent.async_process(_conversation_input("jaa", satellite_id=SATELLITE))
+    assert converse.texts == ["Licht an in Küche", "licht an im kuche"]
+    assert _event_data(hass, "closest_intent_follow_up")[-1]["outcome"] == "yes"
+
+
+@pytest.mark.asyncio
+async def test_declining_a_confirmation_runs_nothing(hass, converse, clock):
+    agent = await _follow_up_agent(hass, confirm_below=95)
+    await agent.async_process(_conversation_input("licht an im kuche", satellite_id=SATELLITE))
+    result = await agent.async_process(_conversation_input("nein", satellite_id=SATELLITE))
+    assert result.response.speech == {}
+    assert converse.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_perfect_match_is_not_confirmed(hass, converse, clock):
+    agent = await _follow_up_agent(hass, confirm_below=95)
+    await agent.async_process(_conversation_input("Licht an in Küche", satellite_id=SATELLITE))
+    assert converse.texts == ["Licht an in Küche"]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_expects_a_continuation_without_opening_the_mic(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    converse.reply("Wie ist das Wetter heute", "Weather", {"when": "heute"})
+    first = await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+    assert not first.continue_conversation
+
+    await agent.async_process(_conversation_input("und morgen?", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "Wie ist das Wetter morgen"
+
+
+@pytest.mark.asyncio
+async def test_a_reply_no_intent_made_expects_a_continuation_too(hass, converse, clock):
+    agent = await _follow_up_agent(hass, continuation_intents=IntentFilter())
+    await agent.async_process(_conversation_input("Erzähl mir etwas", satellite_id=SATELLITE))
+    await agent.async_process(_conversation_input("und Licht an in Küche", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "Licht an in Küche"
+
+
+@pytest.mark.asyncio
+async def test_an_error_reply_expects_no_continuation(hass, converse, clock):
+    agent = await _follow_up_agent(
+        hass, continuation_intents=IntentFilter(), continuation_reopen_mic=True
+    )
+    converse.responses["Erzähl mir etwas"] = _error_response()
+    result = await agent.async_process(
+        _conversation_input("Erzähl mir etwas", satellite_id=SATELLITE)
+    )
+    assert not result.continue_conversation
+    assert hass._scheduled_actions == []
+
+    converse.responses["Wie ist das Wetter heute"] = _error_response()
+    result = await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+    assert not result.continue_conversation
+    assert hass._scheduled_actions == []
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_can_open_the_mic(hass, converse, clock):
+    agent = await _follow_up_agent(hass, continuation_reopen_mic=True)
+    converse.reply("Wie ist das Wetter heute", "Weather", {"when": "heute"})
+    first = await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+    assert first.continue_conversation
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_lead_word_is_a_normal_turn(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    converse.reply("Wie ist das Wetter heute", "Weather", {"when": "heute"})
+    await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+    await agent.async_process(_conversation_input("licht an in kuche", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "Licht an in Küche"
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_matching_nothing_goes_to_hassil(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    converse.reply("Wie ist das Wetter heute", "Weather", {"when": "heute"})
+    await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+    result = await agent.async_process(
+        _conversation_input("und mach das Licht im Bad aus", satellite_id=SATELLITE)
+    )
+    assert converse.texts[-1] == "mach das Licht im Bad aus"
+    assert result.response.speech["plain"]["speech"] == "ok"
+    assert _event_data(hass, "closest_intent_follow_up")[-1]["outcome"] == "miss"
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_matching_nothing_goes_to_the_fallback_agent(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    agent._fallback_agent_id = "conversation.fallback"
+    converse.reply("Wie ist das Wetter heute", "Weather", {"when": "heute"})
+    await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+    converse.responses["xyzzy plugh"] = _error_response()
+    result = await agent.async_process(
+        _conversation_input("und xyzzy plugh", satellite_id=SATELLITE)
+    )
+    assert converse.texts[-2:] == ["xyzzy plugh", "und xyzzy plugh"]
+    assert result.response.speech["plain"]["speech"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_reply_without_speech_expects_no_continuation(hass, converse, clock):
+    agent = await _follow_up_agent(hass, continuation_reopen_mic=True)
+    silent = _speech_free_reply()
+    converse.responses["Wie ist das Wetter heute"] = silent
+    result = await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+    assert not result.continue_conversation
+    assert hass._scheduled_actions == []
+
+
+def _speech_free_reply():
+    from homeassistant.helpers.intent import IntentResponse  # type: ignore
+
+    response = IntentResponse(language="de")
+    response.intent = SimpleNamespace(intent_type="Weather", slots={})
+    return response
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_lead_word_ends_when_the_mic_was_reopened(hass, converse, clock):
+    agent = await _follow_up_agent(hass, continuation_reopen_mic=True)
+    converse.reply("Wie ist das Wetter heute", "Weather", {"when": "heute"})
+    await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+    result = await agent.async_process(
+        _conversation_input("licht an in kuche", satellite_id=SATELLITE)
+    )
+    assert result.response.speech == {}
+    assert converse.texts == ["Wie ist das Wetter heute"]
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_turn_never_falls_back_to_the_full_pool(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+    agent._follow_up_indexes.clear()
+    result = await agent.async_process(
+        _conversation_input("Licht an in Küche", satellite_id=SATELLITE)
+    )
+    assert result.response.speech == {}
+    assert converse.texts == [_TIMER_ASKED]
+    assert _event_data(hass, "closest_intent_follow_up")[-1]["outcome"] == "no_index"
+
+
+@pytest.mark.asyncio
+async def test_typed_chat_follows_up_by_conversation_id(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    converse.reply("Wie ist das Wetter heute", "Weather", {"when": "heute"})
+    first = await agent.async_process(_conversation_input("Wie ist das Wetter heute"))
+    assert first.conversation_id == "conv-1"
+
+    await agent.async_process(_conversation_input("und morgen", conversation_id="conv-1"))
+    assert converse.texts[-1] == "Wie ist das Wetter morgen"
+    await agent.async_process(_conversation_input("und morgen", conversation_id="other"))
+    assert converse.texts[-1] == "und morgen"
+
+
+@pytest.mark.asyncio
+async def test_an_expectation_expires_after_the_timeout(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+    clock[0] += 13
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "den tee timer"
+
+
+@pytest.mark.asyncio
+async def test_the_timeout_counts_from_the_satellite_ending_its_reply(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+    ((delay, expire),) = hass._scheduled_actions
+    assert delay == 12
+    ((watched, watcher),) = hass._state_watchers
+    assert watched == [SATELLITE]
+
+    clock[0] += 5
+    watcher(_state_event("processing", "responding"))
+    assert hass._scheduled_actions == []
+
+    clock[0] += 30
+    watcher(_state_event("responding", "listening"))
+    assert hass._state_watchers == []
+    ((delay, expire),) = hass._scheduled_actions
+    assert delay == 12
+
+    expire(None)
+    assert _event_data(hass, "closest_intent_expectation")[-1]["kind"] is None
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "den tee timer"
+
+
+@pytest.mark.asyncio
+async def test_a_long_reply_keeps_the_expectation_until_it_has_ended(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+    ((_, watcher),) = hass._state_watchers
+
+    watcher(_state_event("processing", "responding"))
+    assert hass._scheduled_actions == []
+    assert _event_data(hass, "closest_intent_expectation")[-1]["expires"] is None
+
+    clock[0] += 30
+    watcher(_state_event("responding", "idle"))
+    ((delay, _),) = hass._scheduled_actions
+    assert delay == 12
+    assert _event_data(hass, "closest_intent_expectation")[-1]["expires"] is not None
+
+    clock[0] += 11
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "Verlängere den Tee Timer um 5 Minuten"
+
+
+def _error_response():
+    from homeassistant.helpers.intent import IntentResponse, IntentResponseErrorCode  # type: ignore
+
+    response = IntentResponse(language="de")
+    response.async_set_error(IntentResponseErrorCode.NO_INTENT_MATCH, "nope")
+    return response
+
+
+def _state_event(old: str, new: str):
+    return SimpleNamespace(
+        data={"old_state": SimpleNamespace(state=old), "new_state": SimpleNamespace(state=new)}
+    )
+
+
+@pytest.mark.asyncio
+async def test_setting_an_expectation_fires_an_event(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+    (event,) = _event_data(hass, "closest_intent_expectation")
+    assert event["key"] == SATELLITE
+    assert event["kind"] == "answer"
+    assert event["set"] == "timer_choice"
+    assert event["expires"] is not None
+
+
+@pytest.mark.asyncio
+async def test_expect_registers_an_answer_set_for_a_satellite(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await agent.expect(SATELLITE, "remind_again", {"label": "Zahnarzt"}, "Nochmal?", "de")
+    await agent.async_process(_conversation_input("ja", satellite_id=SATELLITE))
+    assert converse.texts == ["Erinnere mich in 10 Minuten nochmal an Zahnarzt"]
+
+
+@pytest.mark.asyncio
+async def test_expect_rejects_an_unknown_set_or_a_missing_variable(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    with pytest.raises(FollowUpError, match="unknown_answer_set"):
+        await agent.expect(SATELLITE, "nope", {}, None, "de")
+    with pytest.raises(FollowUpError, match="missing_variable"):
+        await agent.expect(SATELLITE, "remind_again", {}, None, "de")
+
+
+@pytest.mark.asyncio
+async def test_expect_picks_the_answer_set_of_its_language(hass, converse, clock):
+    german = {
+        "remind_again": AnswerSet(
+            "remind_again", (Answer(("ja",), "Erinnere mich nochmal an {label}"),), language="de"
+        )
+    }
+    agent = await _follow_up_agent(hass, answer_sets=german)
+    with pytest.raises(FollowUpError, match="unknown_answer_set"):
+        await agent.expect(SATELLITE, "remind_again", {"label": "x"}, None, "en")
+    await agent.expect(SATELLITE, "remind_again", {"label": "x"}, None, "de")
+    await agent.async_process(_conversation_input("ja", satellite_id=SATELLITE, language="en"))
+    assert converse.texts == ["Erinnere mich nochmal an x"]
+
+
+@pytest.mark.asyncio
+async def test_expect_without_language_answers_in_the_language_of_the_turn(hass, converse, clock):
+    german = {
+        "remind_again": AnswerSet(
+            "remind_again", (Answer(("ja",), "Erinnere mich nochmal an {label}"),), language="de"
+        )
+    }
+    agent = await _follow_up_agent(hass, answer_sets=german)
+    await agent.expect(SATELLITE, "remind_again", {"label": "x"}, None, None)
+    await agent.async_process(_conversation_input("ja", satellite_id=SATELLITE, language="de"))
+    assert converse.texts == ["Erinnere mich nochmal an x"]
+
+    await agent.expect(SATELLITE, "remind_again", {"label": "x"}, None, None)
+    result = await agent.async_process(
+        _conversation_input("ja", satellite_id=SATELLITE, language="en")
+    )
+    assert result.response.speech == {}
+    assert converse.texts == ["Erinnere mich nochmal an x"]
+    with pytest.raises(FollowUpError, match="unknown_answer_set"):
+        await agent.expect(SATELLITE, "nope", {}, None, None)
+
+
+@pytest.mark.asyncio
+async def test_expect_is_refused_while_follow_ups_are_off(hass, converse, clock):
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = _FOLLOW_UP_INTENTS
+    agent = _make_agent(hass)
+    with pytest.raises(FollowUpError, match="follow_ups_disabled"):
+        await agent.expect(SATELLITE, "remind_again", {"label": "x"}, None, "de")
+
+
+@pytest.mark.asyncio
+async def test_clear_drops_the_expectation(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+    agent.clear(SATELLITE)
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "den tee timer"
+    assert hass._scheduled_actions == []
+    assert hass._state_watchers == []
+    assert _event_data(hass, "closest_intent_expectation")[-1]["kind"] is None
+
+
+@pytest.mark.asyncio
+async def test_changing_the_options_clears_the_expectations(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    await _ask_which_timer(agent, converse)
+    agent.apply_options(
+        threshold=70,
+        slot_threshold=None,
+        expansion_cap=16,
+        denylist=None,
+        include_builtins=False,
+        builtin_allowlist=None,
+        slot_extraction=True,
+        fallback_agent_id="conversation.home_assistant",
+        follow_up=_follow_up_config(),
+    )
+    assert _event_data(hass, "closest_intent_expectation")[-1]["kind"] is None
+    assert hass._scheduled_actions == []
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "den tee timer"
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_armed_without_follow_up_config(hass, converse, clock):
+    hass.data.setdefault(DOMAIN, {})[KEY_CONVERSATION_INTENTS] = _FOLLOW_UP_INTENTS
+    agent = _make_agent(hass)
+    await agent.async_added_to_hass()
+    converse.reply(_TIMER_ASKED, "TimerExtend", {}, reprompt=("plain", _TIMER_QUESTION))
+    result = await agent.async_process(_conversation_input(_TIMER_ASKED, satellite_id=SATELLITE))
+    assert not result.continue_conversation
+    assert hass._scheduled_actions == []
+    assert hass.bus.events == []
+
+
+@pytest.mark.asyncio
+async def test_an_unusable_reprompt_sets_no_expectation(hass, converse, clock):
+    agent = await _follow_up_agent(hass)
+    converse.reply("Wie ist das Wetter heute", "Weather", {}, reprompt=("plain", "Wann?"))
+    result = await agent.async_process(
+        _conversation_input("Wie ist das Wetter heute", satellite_id=SATELLITE)
+    )
+    assert not result.continue_conversation
+    assert hass._scheduled_actions == []
+
+
+@pytest.mark.asyncio
+async def test_invalid_follow_up_config_is_logged_and_left_out(hass, converse, clock, caplog):
+    broken = {"s": AnswerSet("s", (Answer(("ja",), "x"),), intent="Nope", language="de")}
+    await _follow_up_agent(hass, answer_sets=broken)
+    assert "answer set s: unknown intent Nope" in caplog.text
 
 
 # Allow tests to run without the pytest-asyncio plugin
