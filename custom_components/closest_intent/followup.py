@@ -118,6 +118,7 @@ class Expectation:
     answer_set: str | None = None
     reprompt: str | None = None
     reasked: bool = False
+    timeout: float | None = None
     canonical: str | None = None
     original: str | None = None
     language: str | None = None
@@ -127,6 +128,7 @@ class Expectation:
 class _Entry:
     expectation: Expectation
     deadline: float
+    timeout: float
 
 
 class ExpectationStore:
@@ -137,7 +139,10 @@ class ExpectationStore:
     def set(
         self, key: str, expectation: Expectation, now: float, *, replying: bool = False
     ) -> None:
-        self._entries[key] = _Entry(expectation, float("inf") if replying else now + self.timeout)
+        timeout = expectation.timeout or self.timeout
+        self._entries[key] = _Entry(
+            expectation, float("inf") if replying else now + timeout, timeout
+        )
 
     def take(self, key: str, now: float) -> Expectation | None:
         entry = self._entries.pop(key, None)
@@ -157,7 +162,7 @@ class ExpectationStore:
 
     def end_reply(self, key: str, now: float) -> None:
         if (entry := self._entries.get(key)) is not None:
-            entry.deadline = now + self.timeout
+            entry.deadline = now + entry.timeout
 
     def keys(self) -> list[str]:
         return list(self._entries)
@@ -174,6 +179,7 @@ class _Compiled:
     pool: CandidatePool
     slot_only: tuple[Candidate, ...]
     intent: str | None = None
+    timeout: float | None = None
 
 
 @dataclass(frozen=True)
@@ -229,7 +235,7 @@ def build_index(
                 f"answer set {answer_set.name}", answer_set.answers, cancel, answer_set.intent
             )
         ):
-            answer_sets[answer_set.name] = compiled
+            answer_sets[answer_set.name] = replace(compiled, timeout=answer_set.timeout)
             if answer_set.intent is not None:
                 owned.setdefault(answer_set.intent, []).append(answer_set.name)
 
@@ -469,12 +475,14 @@ def expectation_after_reply(
 ) -> Expectation | None:
     if reprompt is not None and intent is not None:
         set_type, text = reprompt
+        name = index.resolve_answer_set(intent, set_type)
         return Expectation(
             Kind.ANSWER,
             intent,
             variables=slots,
-            answer_set=index.resolve_answer_set(intent, set_type),
+            answer_set=name,
             reprompt=text or None,
+            timeout=index.answer_sets[name].timeout,
         )
     if index.lead_words and config.continuation_intents.allows(intent):
         return Expectation(Kind.CONTINUATION, intent, variables=slots)
@@ -498,7 +506,12 @@ def expectation_for_call(
             if missing:
                 raise FollowUpError("missing_variable", placeholder=missing[0])
     return Expectation(
-        Kind.ANSWER, variables=variables, answer_set=name, reprompt=reprompt, language=language
+        Kind.ANSWER,
+        variables=variables,
+        answer_set=name,
+        reprompt=reprompt,
+        language=language,
+        timeout=index.answer_sets[name].timeout,
     )
 
 

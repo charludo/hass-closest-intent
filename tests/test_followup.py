@@ -117,6 +117,24 @@ def test_an_expectation_is_used_up_by_the_next_turn() -> None:
     assert store.take("sat", now=106) is None
 
 
+def test_an_expectation_with_its_own_timeout_outlives_the_stores() -> None:
+    store = ExpectationStore(timeout=12)
+    store.set("sat", _asked(timeout=30), now=100)
+    assert store.deadline("sat") == 130
+    store.set("sat", _asked(timeout=30), now=100, replying=True)
+    store.end_reply("sat", now=110)
+    assert store.deadline("sat") == 140
+
+
+def test_the_answer_set_timeout_reaches_the_expectation() -> None:
+    answers = (Answer(("{timer_label:label}",), "x {label}"),)
+    config = _config(answer_sets={"s": AnswerSet("s", answers, intent="TimerExtend", timeout=30)})
+    index = _index(config)
+    asked = expectation_after_reply(config, index, "TimerExtend", {}, ("plain", "?"))
+    assert asked.timeout == 30
+    assert expectation_for_call(index, "s", {}, None, "de").timeout == 30
+
+
 def test_an_expectation_expires_after_the_timeout() -> None:
     store = ExpectationStore(timeout=12)
     store.set("sat", _asked(), now=100)

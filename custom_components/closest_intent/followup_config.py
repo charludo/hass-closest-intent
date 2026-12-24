@@ -82,6 +82,7 @@ class AnswerSet:
     answers: tuple[Answer, ...]
     intent: str | None = None
     language: str | None = None
+    timeout: float | None = None
 
 
 @dataclass(frozen=True)
@@ -155,6 +156,7 @@ class FollowUpConfig:
                     answers=_answers(body["answers"]),
                     intent=body.get("intent"),
                     language=body.get("language"),
+                    timeout=body.get("timeout"),
                 )
                 for name, body in (data.get(CONF_ANSWER_SETS) or {}).items()
             },
@@ -204,6 +206,7 @@ def _words_keys(raw: Any) -> Any:
 
 _LANGUAGE = vol.All(str, _normalise_language)
 _STRINGS = vol.All([str], vol.Length(min=1))
+_TIMEOUT = vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False))
 _PERCENT = vol.All(vol.Coerce(int), vol.Range(min=0, max=100))
 
 _WORDS = vol.All(
@@ -219,14 +222,13 @@ _ANSWER = {vol.Required("sentences"): _STRINGS, vol.Required("command"): str}
 _ANSWER_LIST = vol.All([_ANSWER], vol.Length(min=1))
 
 FOLLOW_UP_SCHEMA: dict[Any, Any] = {
-    vol.Optional(CONF_FOLLOW_UP_TIMEOUT, default=DEFAULT_FOLLOW_UP_TIMEOUT): vol.All(
-        vol.Coerce(float), vol.Range(min=0, min_included=False)
-    ),
+    vol.Optional(CONF_FOLLOW_UP_TIMEOUT, default=DEFAULT_FOLLOW_UP_TIMEOUT): _TIMEOUT,
     vol.Optional(CONF_WORDS, default=dict): {_LANGUAGE: _WORDS},
     vol.Optional(CONF_ANSWER_SETS, default=dict): {
         str: {
             vol.Optional("intent"): str,
             vol.Optional("language"): _LANGUAGE,
+            vol.Optional("timeout"): _TIMEOUT,
             vol.Required("answers"): _ANSWER_LIST,
         }
     },
