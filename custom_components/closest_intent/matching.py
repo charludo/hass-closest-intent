@@ -24,9 +24,9 @@ from typing import NamedTuple
 from rapidfuzz import fuzz, process
 
 try:
-    from .const import SLOT_WILDCARD
+    from .const import PER_INTENT_CANDIDATE_CAP, SLOT_WILDCARD
 except ImportError:  # pragma: no cover
-    from const import SLOT_WILDCARD  # type: ignore
+    from const import PER_INTENT_CANDIDATE_CAP, SLOT_WILDCARD  # type: ignore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1130,3 +1130,117 @@ def build_canonical(
         out.append(value)
         out.append(parts[i + 1])
     return _normalise_keepcase("".join(out))
+
+
+def expand_intents(
+    intents: dict[str, list[str]], resolver: Resolver, expansion_cap: int
+) -> list[Candidate]:
+    """Expand ``intents`` into candidates, round-robin across sentence patterns."""
+    candidates: list[Candidate] = []
+    for intent_name, patterns in intents.items():
+        per_pattern: list[tuple[int, list[tuple[str, str, list[str]]]]] = []
+        for idx, pat in enumerate(patterns):
+            forms = list(expand_pattern(pat, expansion_cap, resolver=resolver))
+            if forms:
+                per_pattern.append((idx, forms))
+        if not per_pattern:
+            continue
+
+        # Dedupe across patterns within this intent. The same text with other slots
+        # is another candidate ("{text} löschen", "{days} löschen").
+        seen: set[tuple[str, tuple[str, ...]]] = set()
+        kept = 0
+        depth = 0
+        while kept < PER_INTENT_CANDIDATE_CAP:
+            progress = False
+            for idx, forms in per_pattern:
+                if depth >= len(forms):
+                    continue
+                text, display_text, slot_names = forms[depth]
+                progress = True
+                key = (text, tuple(slot_names))
+                if key in seen:
+                    continue
+                seen.add(key)
+                candidates.append(
+                    Candidate(
+                        intent=intent_name,
+                        pattern_idx=idx,
+                        text=text,
+                        display_text=display_text,
+                        slot_names=slot_names,
+                    )
+                )
+                kept += 1
+                if kept >= PER_INTENT_CANDIDATE_CAP:
+                    break
+            if not progress:
+                break
+            depth += 1
+
+        total = sum(len(forms) for _, forms in per_pattern)
+        if kept < total:
+            _LOGGER.debug(
+                "intent %s hit cap or duplicate ceiling: kept %d of %d expansions (cap=%d)",
+                intent_name,
+                kept,
+                total,
+                PER_INTENT_CANDIDATE_CAP,
+            )
+    return candidates
+
+
+def best_match(
+    text: str, candidates: CandidatePool, resolver: Resolver, *, slot_extraction: bool = True
+) -> tuple[Candidate, list[str], int, str] | None:
+    """Match ``text`` against ``candidates`` and resolve slots.
+
+    Returns ``(candidate, captured, score, canonical)`` or ``None``. When
+    the top-scoring candidate is slot-bearing but its slots fail to
+    extract, falls back to the highest-scoring same-intent sibling whose
+    slots do extract. With ``slot_extraction=False`` slot-bearing matches
+    are skipped (passthrough).
+    """
+    match = find_best(text, candidates, resolver)
+    if match is None:
+        return None
+    candidate, score_value = match
+
+    if candidate.has_slots:
+        if not slot_extraction:
+            return None
+        captured = extract_slots(text, candidate, resolver)
+        if captured is None:
+            sibling = _best_extractable_sibling(text, candidate, candidates, resolver)
+            if sibling is None:
+                return None
+            candidate, captured, score_value = sibling
+    else:
+        captured = []
+
+    canonical = build_canonical(candidate, captured, resolver=resolver)
+    return (candidate, captured, score_value, canonical)
+
+
+def _best_extractable_sibling(
+    user_text: str,
+    skip: Candidate,
+    candidates: CandidatePool,
+    resolver: Resolver,
+) -> tuple[Candidate, list[str], int] | None:
+    """Highest-scoring same-intent slot-bearing sibling whose slots extract."""
+    scored = sorted(
+        (
+            (candidate_score(user_text, c, resolver), c)
+            for c in candidates
+            if c is not skip and c.intent == skip.intent and c.has_slots
+        ),
+        key=lambda sc: -sc[0],
+    )
+    for s, c in scored:
+        if s < resolver.match_threshold:
+            break
+        captured = extract_slots(user_text, c, resolver)
+        if captured is not None:
+            return (c, captured, s)
+    return None
