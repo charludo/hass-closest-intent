@@ -75,3 +75,73 @@ parse_sentence:
       default: false
       selector:
         boolean:
+
+expect:
+  name: Expect an answer
+  description: >-
+    Make Closest Intent expect an answer from a satellite, matched only against the sentences of an answer set.
+    Call this before asking the question, e.g. with assist_satellite.start_conversation.
+  fields:
+    satellite:
+      name: Satellite
+      description: The satellite whose next turn is the answer.
+      required: true
+      selector:
+        entity:
+          domain: assist_satellite
+    answer_set:
+      name: Answer set
+      description: Name of a configured answer set.
+      required: true
+      example: remind_again
+      selector:
+        text:
+    variables:
+      name: Variables
+      description: >-
+        Values for the placeholders of the answers' commands that the answers' own sentences do not capture.
+      required: false
+      example: '{"label": "Dentist"}'
+      selector:
+        object:
+    reprompt:
+      name: Reprompt
+      description: >-
+        Spoken once when the answer matches nothing, with the expectation kept. Without it, a missed answer ends the expectation.
+      required: false
+      selector:
+        text:
+    language:
+      name: Language
+      description: >-
+        The language of the answer set. Defaults to the language of the answering turn. The answer set has to exist in at least one language.
+      required: false
+      selector:
+        language:
+    entry_id:
+      name: Closest Intent agent
+      description: Defaults to the first loaded agent.
+      required: false
+      selector:
+        config_entry:
+          integration: closest_intent
+
+clear:
+  name: Clear expectation
+  description: >-
+    Drop what Closest Intent expects next on a satellite, device or conversation, e.g. when a wake word was heard.
+  fields:
+    key:
+      name: Key
+      description: The satellite entity id, device id or conversation id the expectation is kept under.
+      required: true
+      example: assist_satellite.kitchen
+      selector:
+        text:
+    entry_id:
+      name: Closest Intent agent
+      description: Defaults to the first loaded agent.
+      required: false
+      selector:
+        config_entry:
+          integration: closest_intent

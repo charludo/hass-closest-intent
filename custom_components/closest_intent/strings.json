@@ -62,6 +62,23 @@
       }
     }
   },
+  "exceptions": {
+    "no_agent": {
+      "message": "Closest Intent is not set up."
+    },
+    "unknown_entry_id": {
+      "message": "There is no Closest Intent agent with the entry id {entry_id}."
+    },
+    "follow_ups_disabled": {
+      "message": "Follow-up turns are not configured."
+    },
+    "unknown_answer_set": {
+      "message": "There is no answer set named {name}."
+    },
+    "missing_variable": {
+      "message": "An answer of this set needs the variable {placeholder}, which the call does not give."
+    }
+  },
   "issues": {
     "self_check_clashes": {
       "title": "Closest Intent: {count} clashing custom intent(s)",
