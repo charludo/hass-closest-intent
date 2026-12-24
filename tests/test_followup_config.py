@@ -49,6 +49,7 @@ def test_full_config_is_parsed() -> None:
                 "timer_choice": {
                     "intent": "TimerExtend",
                     "language": "de",
+                    "timeout": 40,
                     "answers": [{"sentences": ["{timer_label:label}"], "command": "x {label}"}],
                 }
             },
@@ -77,6 +78,7 @@ def test_full_config_is_parsed() -> None:
     assert owned.answers[0].command == "x {label}"
     assert not config.answers_reopen_mic
     assert not config.answers_reask
+    assert owned.timeout == 40
     assert config.confirm_below == 85
     assert config.confirm_phrases["Light"]["de"] == "Licht {area}?"
     assert not config.confirm_intents.allows("Delete")
@@ -99,6 +101,7 @@ def test_unquoted_yes_and_no_keys_are_read_as_the_words() -> None:
     "raw",
     [
         {"follow_up_timeout": 0},
+        {"answer_sets": {"s": {"timeout": 0, "answers": [{"sentences": ["a"], "command": "b"}]}}},
         {"confirm_below": 101},
         {"escape_score": -1},
         {"answer_sets": {"s": {"answers": []}}},

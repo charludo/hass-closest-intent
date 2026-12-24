@@ -18,6 +18,7 @@ import inspect
 import os
 import sys
 import types
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1138,6 +1139,18 @@ async def test_a_missed_answer_ends_at_once_when_reasking_is_off(hass, converse,
     result = await agent.async_process(_conversation_input("xyzzy plugh", satellite_id=SATELLITE))
     assert result.response.speech == {}
     assert not result.continue_conversation
+
+
+@pytest.mark.asyncio
+async def test_an_answer_set_timeout_overrides_the_follow_up_timeout(hass, converse, clock):
+    timer_choice = _follow_up_config().answer_sets["timer_choice"]
+    agent = await _follow_up_agent(
+        hass, answer_sets={"timer_choice": replace(timer_choice, timeout=60)}
+    )
+    await _ask_which_timer(agent, converse)
+    clock[0] += 40
+    await agent.async_process(_conversation_input("den tee timer", satellite_id=SATELLITE))
+    assert converse.texts[-1] == "Verlängere den Tee Timer um 5 Minuten"
 
 
 @pytest.mark.asyncio
